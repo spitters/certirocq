@@ -10,5 +10,29 @@ Setup log:
              unpacked at /var/tmp/pg-opam (Rocq 9.1.1; Vellvm b63a28a; CertiRocq eee949e installed, the same
              commit as the base), opam 2.3.0 binary.
 
-Current step: setup / task 1 (locate the defect).
-Next action: emit the .ll of a small program with the installed plugin; incremental build of CodegenLLVM.
+Setup done 23:55 (10 min). Budget: 5 h of work from 23:55, i.e. until about 04:55 UTC.
+
+Task 1 (done 00:25): wip/PG-ALLOCA/task1/alloca3.v compiled with the installed plugin (base eee949e):
+  function A196 (= loop) has its entry block A8 with allocas (lines 158-159 of alloca3.prog.ll), the call
+  of dbl (line 174), then the allocas of the second safepoint (lines 179-180), after the call.
+  Emission: theories/CodegenLLVM/LambdaANF_to_LLVM.v, translate_cfg, case Eletapp, lines 533-534
+  (INSTR_Alloca of the root array and the frame struct at the head of the call's setup code), and
+  case Econstr (chunk head), lines 421-422 (check block); the setup code is consed onto the
+  continuation's entry block by prepend_code (line 225); the entry block of a define is the head of
+  translate_cfg's block list (mk_fun, line ~575). So allocas follow any call (Eletapp without live
+  variables, Eprim) that precedes the safepoint in the same block.
+  iflazy: Peregrine/Lean inputs not set up in this session (not reproduced on iflazy itself).
+  Note: allocas in non-entry blocks (case arms, chunk heads after a call) are also dynamic for LLVM;
+  the task's expected form (entry block only) does not move them.
+
+Task 2 decision (00:30): the fix is a pass hoist_prog after flatten_prog (theories/CodegenLLVM/Hoist.v,
+  toplevel.v). The correctness theorem is stated for flatten_prog (compile_prog ..); a proof for the hoisted
+  program needs a variant of sim_stmt with pre-allocated slots (la_pre_run's freshness of the slots relative to
+  the expression's start state, keeps_stack exemption of the activation's own slots), through the
+  Eletapp and Econstr-head cases (LLVM_sim_cases_call.v 2361 lines, LLVM_sim_cases_constr.v 2719 lines) and
+  every straight-line case: not feasible in this budget. Moving an alloca across a call changes the
+  address it returns (concrete memory, the call's mallocs/frames), so it is not a local equivalence.
+  The pass is therefore outside the theorem; LLVM_PROOF.md says so. Status will be partial.
+
+Current step: task 2 (commit the pass), then task 3 (corpus test; needs the plugin rebuilt).
+Next action: commit on work/pg-alloca; build the plugin from the branch.
