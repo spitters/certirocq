@@ -1,0 +1,14 @@
+PG-ALLOCA progress (run 1)
+
+Start: 2026-11-29 23:45 UTC (first command); 5-hour budget counted from setup end.
+Base: peregrine-project/certirocq peregrine = eee949ef628d99d6debb5f49976c8e267d193c10
+      work/pg-alloca created from it (spitters/certirocq; no origin/work/pg-alloca existed: first launch).
+Control file cloud-tasks/PG-ALLOCA.ctl on lean-to-lambdabox work/dh-tasks: absent at 23:46 (continue).
+
+Setup log:
+ 23:45-23:55 opam switch of release pg-opam-6329e1050a5a (catcrypt-cloud-cache; asset fetched by REST API),
+             unpacked at /var/tmp/pg-opam (Rocq 9.1.1; Vellvm b63a28a; CertiRocq eee949e installed, the same
+             commit as the base), opam 2.3.0 binary.
+
+Current step: setup / task 1 (locate the defect).
+Next action: emit the .ll of a small program with the installed plugin; incremental build of CodegenLLVM.
