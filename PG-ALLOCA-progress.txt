@@ -78,3 +78,14 @@ Setup 03:23-03:30: switch pg-opam-6329e1050a5a at /var/tmp/pg-opam (python zstan
 installed CodegenLLVM moved to CodegenLLVM.installed; chain build in /var/tmp/bld (make -j2), baseline
 build of work/pg-alloca 2694504 started 03:30.
 Current step: setup / design of the hoisting proof.
+03:31 baseline chain build of 2694504: rc 0, 2 min 27 s (-j2).
+03:45 Hoist_flat.v (flatten_prog (hoist_prog p) = hoist_prog (flatten_prog p)), closed; commit d16459b
+      on work/pg-alloca (pushed).
+03:55 Assessment of the semantic proof (details in the report): the hoisted program needs (a) the knot
+      resolving calls to hoisted definitions, so every call case (Eapp, Eletapp, also outside entry
+      blocks) needs a callee lemma for hoisted bodies; (b) a simulation of entry-block code with root
+      arrays and frames reserved at activation start (keeps_stack with the reserved bytes exempt, no
+      freshness at the safepoint); (c) variants of la_pre_run / la_frame_spec / la_spec (Eletapp) and of
+      link_fgoal / gc_path_sim / alloc_block_sim / sim_case_constr_head (chunk head) for reserved
+      slots; (d) the top-level link for the hoisted module. Current step: (c) la_pre_run for reserved slots,
+      to check the reserve invariant on the hardest piece.
