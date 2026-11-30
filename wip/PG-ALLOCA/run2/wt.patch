@@ -381,7 +381,7 @@ index 08aea47..4f5def8 100644
 +
  End Simulation.
 diff --git a/theories/CodegenLLVM/LLVM_sim_cases_call.v b/theories/CodegenLLVM/LLVM_sim_cases_call.v
-index 1556bf2..07a3d95 100644
+index 1556bf2..88b3546 100644
 --- a/theories/CodegenLLVM/LLVM_sim_cases_call.v
 +++ b/theories/CodegenLLVM/LLVM_sim_cases_call.v
 @@ -33,7 +33,7 @@ From CertiRocq.Common Require Import AstCommon.
@@ -1213,7 +1213,7 @@ index 1556bf2..07a3d95 100644
  
    Definition la_sf (sf : stack_frame) (fresh : positive) (pR pF fp : ptr) : stack_frame :=
      upd_local_sf sf (Maps.add (ssname fresh 3) (Ptr fp) (Maps.add (ssname fresh 2) (Ptr pF)
-@@ -1947,6 +2246,379 @@ Section CallCases.
+@@ -1947,6 +2246,391 @@ Section CallCases.
      intros a [Hs|Hs]; [apply HRfresh, HslR, Hs|apply HFfresh, HfrB, Hs].
    Qed.
  
@@ -1239,7 +1239,7 @@ index 1556bf2..07a3d95 100644
 +    (forall a, rsv_bytes pR nr pF a -> ~ in_heap st a /\ ~ slot_bytes rs a) /\
 +    (forall frs, LLVM_sim.chain st fp frs -> forall f, In f frs ->
 +       forall a, LLVM_sim.frame_bytes f a -> ~ rsv_bytes pR nr pF a) /\
-+    (ptr_to_int pR + 8 * Z.of_nat nr <= ptr_to_int pF \/ ptr_to_int pF + 24 <= ptr_to_int pR) /\
++    (nr = 0%nat \/ ptr_to_int pR + 8 * Z.of_nat nr <= ptr_to_int pF \/ ptr_to_int pF + 24 <= ptr_to_int pR) /\
 +    ptr_to_int pR + 8 * Z.of_nat nr < 2^64 /\ ptr_to_int pF + 24 <= 2^64 /\ 0 < ptr_to_int pF.
 +
 +  (** [INV_link] for a frame and root slots that were allocated before:
@@ -1302,11 +1302,23 @@ index 1556bf2..07a3d95 100644
 +  Definition la_pre_rest (env : nenv) (fresh : positive) (roots : list var) : code dtyp :=
 +    tl (tl (la_pre env fresh roots)).
 +
-+  (** The safepoint set-up of [Eletapp] without its two allocas, the root
-+      array [pR] and the frame [pF] being reserved and bound to the
-+      safepoint's registers: the same result as [la_pre_run], with the
-+      reserved bytes in place of fresh ones. *)
-+  Lemma la_pre_run_rsv va env fresh roots SV rho sf stk st fp rs vs pR pF :
++  (** The same, with the register [ssname fresh kp] for the previous frame
++      pointer (the chunk-head safepoint uses [kp = 10]). *)
++  Definition la_pre_restk (env : nenv) (fresh : positive) (roots : list var) (kp : nat) : code dtyp :=
++    let nr := length roots in
++    let R := ssname fresh 1 in let F := ssname fresh 2 in let P := ssname fresh kp in
++    (ccode (spill_code env (EXP_Ident (ID_Local R)) (TYPE_Array (N.of_nat nr) val_ty) 0 roots)
++     ++ [ (IVoid 0%Z, INSTR_Store (dptr, gepA nr R nr) (dptr, gepF F 0) [], []);
++          (IVoid 0%Z, INSTR_Store (dptr, gepA nr R 0) (dptr, gepF F 1) [], []);
++          (IId P, INSTR_Load dptr (dptr, gepT 4) [], []);
++          (IVoid 0%Z, INSTR_Store (dptr, locE P) (dptr, gepF F 2) [], []);
++          (IVoid 0%Z, INSTR_Store (dptr, locE F) (dptr, gepT 4) [], []) ])%list.
++
++  Lemma la_pre_rest_k env fresh roots : la_pre_rest env fresh roots = la_pre_restk env fresh roots 3.
++  Proof. reflexivity. Qed.
++
++  Lemma la_pre_run_rsv va env fresh roots SV rho sf stk st fp rs vs pR pF kp :
++    kp <> 1%nat -> kp <> 2%nat ->
 +    INV st fp rs vs -> LLVM_sim.tinfo_local tinfo sf ->
 +    (forall r, In r roots -> SV r /\ is_fun fs r = false) -> env_rel SV rho env sf st ->
 +    (forall y k, env y <> ssname fresh k) -> (forall y, Flatten_sem.is_flat (env y) = false) ->
@@ -1314,8 +1326,8 @@ index 1556bf2..07a3d95 100644
 +    RM.find (ssname fresh 2) (stack_vars sf) = Some (Ptr pF) ->
 +    rsv_ok st fp rs pR (length roots) pF ->
 +    exists st8 fF eR sR rs1 vs1 a_fp,
-+      orig_runs va stk G (la_pre_rest env fresh roots) st sf st8
-+                (upd_local_sf sf (Maps.add (ssname fresh 3) (Ptr fp) (stack_vars sf))) /\
++      orig_runs va stk G (la_pre_restk env fresh roots kp) st sf st8
++                (upd_local_sf sf (Maps.add (ssname fresh kp) (Ptr fp) (stack_vars sf))) /\
 +      INV st8 fF (rs1 ++ rs) (vs1 ++ vs) /\
 +      LLVM_sim.frame_fields st8 fF eR sR fp /\ slots_from st8 sR eR rs1 /\
 +      length rs1 = length roots /\ length vs1 = length roots /\
@@ -1331,7 +1343,7 @@ index 1556bf2..07a3d95 100644
 +         IntMaps.lookup a (mem_of st8) = IntMaps.lookup a (mem_of st)) /\
 +      (forall a, slot_bytes rs1 a \/ LLVM_sim.frame_bytes fF a -> rsv_bytes pR (length roots) pF a).
 +  Proof.
-+    intros HI Htl Hroots Henv HnR Hnf HfR HfF Hrsv.
++    intros Hk1 Hk2 HI Htl Hroots Henv HnR Hnf HfR HfF Hrsv.
 +    set (nr := length roots) in *.
 +    destruct Hrsv as (HaR & HaF & Hrnh & Hrfr & HRF & HRend & HFend & HFpos).
 +    pose proof HI as (Hhi & Hok0 & Hmem & Hdis & (a_fp & Hafp & Hrfp) & Hss & Hsk & Hroots0).
@@ -1411,13 +1423,13 @@ index 1556bf2..07a3d95 100644
 +        first [rewrite EpF8 in Hb; lia | lia]). reflexivity. }
 +    assert (Hrfp5 : reads_ptr st5 a_fp fp).
 +    { eapply reads_ptr_frame; [exact Hrfp|]. intros a Ha. apply Hout5', Hafp_r, Ha. }
-+    set (sf6 := upd_local_sf sf (Maps.add (ssname fresh 3) (Ptr fp) (stack_vars sf))).
-+    assert (Hrun6 : runs ctx (denote_instr (IId (ssname fresh 3), INSTR_Load dptr (dptr, gepT 4) [], []) va)
++    set (sf6 := upd_local_sf sf (Maps.add (ssname fresh kp) (Ptr fp) (stack_vars sf))).
++    assert (Hrun6 : runs ctx (denote_instr (IId (ssname fresh kp), INSTR_Load dptr (dptr, gepT 4) [], []) va)
 +                      (st5, ((sf, stk), G)) (st5, ((sf6, stk), G)) tt)
 +      by (apply (instr_load_ptr ctx va _ _ a_fp fp); [apply HevT, Htl|exact Hrfp5]).
-+    assert (Hfind6 : forall r, r <> ssname fresh 3 -> RM.find r (stack_vars sf6) = RM.find r (stack_vars sf)).
++    assert (Hfind6 : forall r, r <> ssname fresh kp -> RM.find r (stack_vars sf6) = RM.find r (stack_vars sf)).
 +    { intros r Hr. unfold sf6. rewrite stack_vars_upd, rfind_add_neq; [reflexivity|]. intros E. apply Hr. symmetry. exact E. }
-+    assert (Hss3 : ssname fresh 3 <> ssname fresh 2 /\ ssname fresh 3 <> ssname fresh 1).
++    assert (Hss3 : ssname fresh kp <> ssname fresh 2 /\ ssname fresh kp <> ssname fresh 1).
 +    { split; intros E; apply ssname_inj in E; lia. }
 +    (* 7. frame.prev := prev *)
 +    destruct (LLVM_sim.ptr_off_ex pF 16) as [pF16 HpF16]; [lia|].
@@ -1425,7 +1437,7 @@ index 1556bf2..07a3d95 100644
 +    assert (HevF16 : forall st0, exp_eval st0 sf6 stk G (Some dptr) (gepF (ssname fresh 2) 2) (Ptr pF16)).
 +    { intros st0. unfold gepF, locE. eapply exp_eval_gep_frame; [lia|apply exp_eval_local|exact HpF16].
 +      rewrite Hfind6 by (intros E; apply (proj1 Hss3); symmetry; exact E). exact HfF. }
-+    assert (HevP : forall st0, exp_eval st0 sf6 stk G (Some dptr) (locE (ssname fresh 3)) (Ptr fp)).
++    assert (HevP : forall st0, exp_eval st0 sf6 stk G (Some dptr) (locE (ssname fresh kp)) (Ptr fp)).
 +    { intros st0. apply exp_eval_local. unfold sf6. rewrite stack_vars_upd. apply rfind_add_eq. }
 +    assert (Hw7 : writable_word st5 pF16).
 +    { apply Hwp5, Hwp4. apply (HwF 16 pF16 HpF16); lia. }
@@ -1564,8 +1576,8 @@ index 1556bf2..07a3d95 100644
 +        pose proof (chain_det _ _ _ _ Hc0' Hc) as <-.
 +        exact (Hrfr frs0 Hc0 g Hg a Hga (HrR a (HslR a Hs))). }
 +    (* the run of the code *)
-+    assert (Hor : orig_runs va stk G (la_pre_rest env fresh roots) st sf st8 sf6).
-+    { unfold la_pre_rest, la_pre. cbn zeta. cbn [tl].
++    assert (Hor : orig_runs va stk G (la_pre_restk env fresh roots kp) st sf st8 sf6).
++    { unfold la_pre_restk. cbn zeta.
 +      eapply orig_runs_app; [exact Hor3|].
 +      econstructor; [cbn; repeat split; apply noflat_ss|split; eexists; [exact Hev4|apply HevF0]|exact Hrun4|].
 +      econstructor; [cbn; repeat split; apply noflat_ss|split; eexists; [exact Hev5|apply HevF8]|exact Hrun5|].
@@ -1593,7 +1605,7 @@ index 1556bf2..07a3d95 100644
    (* ================================================================ *)
    (** ** Helpers for the call and the reload *)
  
-@@ -2009,7 +2681,7 @@ Section CallCases.
+@@ -2009,7 +2693,7 @@ Section CallCases.
             l tmt c (K : block_id + dvalue -> CFGtop ((block_id * block_id) + dvalue)),
        M.get f rho = Some (Vfun rho' fl f') -> get_list ys rho = Some vs_a ->
        find_def f' fl = Some (ft', xs, e_body) ->
@@ -1602,7 +1614,7 @@ index 1556bf2..07a3d95 100644
        env_ok2 (Eletapp x f ft ys e') env fresh ->
        env_rel (occurs_free (Eletapp x f ft ys e')) rho env sf st ->
        is_fun fs x = false -> ~ occurs_free (Eletapp x f ft ys e') x ->
-@@ -2025,7 +2697,9 @@ Section CallCases.
+@@ -2025,7 +2709,9 @@ Section CallCases.
          frames_of st4 = push_top ks (frames_of st) /\
          Forall (fun k => IntMaps.lookup (ptr_to_int k) (mem_of st) = None) ks /\
          env_rel (occurs_free e') (M.set x v rho) (la_env fs env fresh x e') sf4 st4 /\
@@ -1613,7 +1625,7 @@ index 1556bf2..07a3d95 100644
    Proof.
      intros va x f ft ft' ys e' rho rho' fl f' vs_a xs e_body rho'' v env fresh sf stk st fp rs vs l tmt c K
             Hf Hys Hfd Hset IHb Hok Henv Hxf Hxfree HI Htl.
-@@ -2213,12 +2887,243 @@ Section CallCases.
+@@ -2213,12 +2899,243 @@ Section CallCases.
        destruct (In_dec Pos.eq_dec y roots) as [Hyin|Hnin].
        - apply In_nth_error in Hyin. destruct Hyin as [i Hiy]. rewrite (la_env_root _ _ _ _ _ _ _ Hiy). apply noflat_ss.
        - rewrite la_env_other by exact Hnin. apply Hnf. }
@@ -1622,11 +1634,11 @@ index 1556bf2..07a3d95 100644
 +    intros r Hr Hk Hx. rewrite (Hagn11 r Hr), Hfind10 by (intros k E; exact (Hk _ E)).
 +    unfold sf9. rewrite stack_vars_upd, rfind_add_neq by (intros E; exact (Hx (eq_sym E))).
 +    apply Hfind8, Hk.
-   Qed.
- 
-   (** The case with no live root: the call runs in the caller's state, with no
-       frame to link or unlink, and no variable other than [x] and the functions
-       is live afterwards. *)
++  Qed.
++
++  (** The case with no live root: the call runs in the caller's state, with no
++      frame to link or unlink, and no variable other than [x] and the functions
++      is live afterwards. *)
 +  Lemma la_frame_spec_rsv :
 +    forall va x f ft ft' ys e' rho rho' fl f' vs_a xs e_body rho'' v env fresh sf stk st fp rs vs pR pF X
 +           l tmt c (K : block_id + dvalue -> CFGtop ((block_id * block_id) + dvalue)),
@@ -1667,7 +1679,7 @@ index 1556bf2..07a3d95 100644
 +      - symmetry in E. exact (ssname_not_pos _ _ _ E).
 +      - apply ssname_inj in E. lia. }
 +    assert (Hnf : forall y, Flatten_sem.is_flat (env y) = false) by apply (env_ok2_not_flat _ _ _ Hok).
-+    destruct (la_pre_run_rsv va env fresh roots S rho sf stk st fp rs vs pR pF HI Htl Hroots Henv HnR Hnf HfR HfF Hrsv)
++    destruct (la_pre_run_rsv va env fresh roots S rho sf stk st fp rs vs pR pF 3 ltac:(discriminate) ltac:(discriminate) HI Htl Hroots Henv HnR Hnf HfR HfF Hrsv)
 +      as (st8 & fF & eR & sR & rs1 & vs1 & a_fp & Hor & HI8 & Hff & Hsl & Hlrs1 & Hlvs1 &
 +          Hget1 & Hrs1 & Hacc & HRend & Hafp & Eh8 & Ef8 & Haid08 & Hout8 & Hnew).
 +    set (sf8 := upd_local_sf sf (Maps.add (ssname fresh 3) (Ptr fp) (stack_vars sf))) in *.
@@ -1721,7 +1733,7 @@ index 1556bf2..07a3d95 100644
 +    destruct (callee_run f' ft' xs e_body rho' rho'' vs_a dvs st8 sf2F stk fF (rs1 ++ rs) (vs1 ++ vs) v p fpf i64
 +                Hin Hg Hp Hset Hst IHb HI8)
 +      as [Hoom|(st9 & z & Hrun9 & Hz & HI9 & Hfr9 & Hk9)].
-+    { left. unfold code. fold roots. rewrite E8, Heq9. apply Flatten_sem.ends_in_oom_bind.
++    { left. unfold code. fold roots. rewrite la_pre_rest_k, E8, Heq9. apply Flatten_sem.ends_in_oom_bind.
 +      exact (oom_instr_call ctx va (Raw (Zpos x)) i64 af args' p (Ptr tinfo :: dvs) st8 sf2F stk G Hi' Hevf2 Hevargs2 Hoom). }
 +    right.
 +    pose proof (instr_call ctx va (Raw (Zpos x)) i64 af args' p (Ptr tinfo :: dvs) st8 sf2F stk G st9 sf2F stk G (I64 z)
@@ -1794,7 +1806,7 @@ index 1556bf2..07a3d95 100644
 +                Hlv Hafp Hwp11 Haid11 Hrfp11) as (HI11 & Hagr11 & Hnurs11 & Hout11).
 +    pose proof Hwp11 as (Eh11 & Ef11 & _).
 +    exists st11, sfF11, c11. split.
-+    { unfold code. fold roots. rewrite E8, Heq9.
++    { unfold code. fold roots. rewrite la_pre_rest_k, E8, Heq9.
 +      change (interp_mcfg (interp_mrec ctx ?t) ?s) with (Flatten_sem.run ctx t s) in Hcall.
 +      unfold runs in Hcall. rewrite Hcall, Eqit.bind_ret_l. cbv beta iota. exact E11. }
 +    split; [exact HI11|].
@@ -1849,16 +1861,16 @@ index 1556bf2..07a3d95 100644
 +    intros r Hr Hk Hx. rewrite (Hagn11 r Hr), Hfind10 by (intros k E; exact (Hk _ E)).
 +    unfold sf9. rewrite stack_vars_upd, rfind_add_neq by (intros E; exact (Hx (eq_sym E))).
 +    apply Hfind8, Hk.
-+  Qed.
-+
-+  (** The case with no live root: the call runs in the caller's state, with no
-+      frame to link or unlink, and no variable other than [x] and the functions
-+      is live afterwards. *)
+   Qed.
+ 
+   (** The case with no live root: the call runs in the caller's state, with no
+       frame to link or unlink, and no variable other than [x] and the functions
+       is live afterwards. *)
 +
    Lemma la_spec_holds : la_spec.
    Proof.
      intros va x f ft ft' ys e' rho rho' fl f' vs_a xs e_body rho'' v env fresh sf stk st fp rs vs l tmt c K
-@@ -2285,7 +3190,268 @@ Section CallCases.
+@@ -2285,7 +3202,629 @@ Section CallCases.
      split.
      { eapply env_rel_agree; [exact Henv9|exact Hagn9|]. intros y _.
        rewrite la_env_other by apply Hno. apply Hnf. }
@@ -2096,7 +2108,7 @@ index 1556bf2..07a3d95 100644
 +        - intros frs Hc g Hg a Hga [Ha|Ha].
 +          + exact (HXc frs Hc g Hg a Hga (proj1 (HpRb a ltac:(rewrite N2Z.inj_mul, nat_N_Z; lia)))).
 +          + exact (HXc frs Hc g Hg a Hga (proj1 (HpFb a Ha))).
-+        - left. exact HRF.
++        - right. left. exact HRF.
 +        - lia.
 +        - exact HpFend.
 +        - exact HpF0. }
@@ -2125,10 +2137,371 @@ index 1556bf2..07a3d95 100644
 +        eapply Forall_impl; [|exact Hks5]. intros k Hk Han. apply Hk.
 +        split; [apply (proj1 Hk4), Han|apply (proj1 (proj2 Hk4)), Han].
 +      + eapply keeps_stack_x_trans; [exact Hk4|exact Hk5].
++  Qed.
++
++
++  (* ================================================================ *)
++  (** ** The chunk head at the head of an entry block, its allocas hoisted *)
++
++  Definition gc_nallocI (cwz : nat) : instr_id * instr dtyp * list (metadata dtyp) :=
++    (IVoid 0%Z, INSTR_Store ((DTYPE_I 64 : dtyp), dlit cwz) ((DTYPE_Pointer : dtyp), cexp (gep_tinfo 5)) [], []).
++
++  Definition gc_callI : instr_id * instr dtyp * list (metadata dtyp) :=
++    (IVoid 0%Z, INSTR_Call ((DTYPE_Void : dtyp), EXP_Ident (ID_Global (Name "garbage_collect")))
++                  [(((DTYPE_Pointer : dtyp), EXP_Ident (ID_Local (Name "tinfo"))), [])] [] [], []).
++
++  Lemma ccode_gc_blk_rsv env x ys e' fresh f0 :
++    let roots := hd_roots fs x ys e' in
++    blk_code (cblock (hd_gc_blk fs env x ys e' fresh f0)) =
++    (la_pre_restk env fresh roots 10 ++
++     gc_nallocI (N.to_nat (hd_nwords ys + chunk_words e')) :: gc_callI ::
++     ccode (reload_code fresh (EXP_Ident (ID_Local (ssname fresh 1))) (TYPE_Array (N.of_nat (length roots)) val_ty) 0 roots) ++
++     [ (IVoid 0%Z, INSTR_Store ((DTYPE_Pointer : dtyp), EXP_Ident (ID_Local (ssname fresh 10)))
++                     ((DTYPE_Pointer : dtyp), cexp (gep_tinfo 4)) [], []) ])%list.
++  Proof.
++    intros roots. destruct (LLVM_sim_cases_constr.ccode_gc_blk fs env x ys e' fresh f0) as [E _].
++    rewrite E. unfold la_pre_restk, gc_nallocI, gc_callI, gepA, gepF, gepT, locE. cbn zeta. fold roots.
++    rewrite <- !app_assoc. cbn [app]. f_equal.
++    rewrite !cexp_gep_arr, !cexp_gep_struct, !cexp_gep_tinfo, !cexp_Ident, !cty_frame, cty_tinfo_struct.
++    reflexivity.
++  Qed.
++
++
++  Definition fext_x (rs : list ptr) (X : Z -> Prop) (st st1 : state) : Prop :=
++    (exists ks, frames_of st1 = push_top ks (frames_of st) /\
++                Forall (fun k => ~ alloc_nonheap st (ptr_to_int k)) ks) /\
++    LLVM_sim.keeps_stack_x st st1 rs X.
++
++  Lemma sim_result_ext_x st st1 stk fp rs vs v X t :
++    fext_x rs X st st1 -> sim_result st1 stk fp rs vs v t ->
++    LLVM_sim.sim_result_x cenv fds heap_inv G tinfo st stk fp rs vs v X t.
++  Proof.
++    intros [(ks & F1 & K1) Kx] [H|(st' & sf' & z & Hr & Hs & HI & (ks' & F2 & K2) & Hk)]; [left; exact H|right].
++    exists st', sf', z. split; [exact Hr|split; [exact Hs|split; [exact HI|split]]].
++    - exists (ks ++ ks')%list. split; [rewrite F2, F1; apply LLVM_sim.push_top_app|].
++      apply Forall_app. split; [exact K1|]. eapply Forall_impl; [|exact K2].
++      intros k Hk' Ha. apply Hk'. destruct Kx as (A1 & A2 & _). split; [apply A1, Ha|apply A2, Ha].
++    - eapply keeps_stack_x_trans; [exact Kx|apply LLVM_sim.keeps_stack_keeps_x, Hk].
++  Qed.
++
++  Lemma gc_path_rsv x t ys e' rho v vs env fresh f0 b0 rest0 c0 B va c_a c_g st sf stk fp rs vsr pR pF X :
++    sim_stmt (M.set x (Vconstr t vs) rho) e' v ->
++    ys <> [] -> get_list ys rho = Some vs ->
++    body_ok cenv e' -> subterm_or_eq (Econstr x t ys e') (Efun fds main) ->
++    unique_bindings (Econstr x t ys e') ->
++    Ensembles.Disjoint _ (bound_var (Econstr x t ys e')) (occurs_free (Econstr x t ys e')) ->
++    LLVM_sim.env_ok (occurs_free (Econstr x t ys e')) env fresh ->
++    tr (hd_env fs env fresh x ys e') (chunk_words e') e' (Pos.succ fresh) = (b0 :: rest0, f0) ->
++    LLVM_sim.blocks_in B (b0 :: rest0) ->
++    RM.find (blk_id b0) (ocfg_map B) = Some (LLVM_sim.flatB (cblock b0) c0) ->
++    RM.find (Anon (Zpos (Pos.succ (Pos.succ f0)))) (ocfg_map B) =
++      Some (LLVM_sim.flatB (cblock (hd_alloc_blk go ga fs env x t ys e' fresh f0 (entry_id (b0 :: rest0) f0))) c_a) ->
++    RM.find (Anon (Zpos (Pos.succ f0))) (ocfg_map B) =
++      Some (LLVM_sim.flatB (cblock (hd_gc_blk fs env x ys e' fresh f0)) c_g) ->
++    INV st fp rs vsr ->
++    RM.find (ssname fresh 1) (stack_vars sf) = Some (Ptr pR) ->
++    RM.find (ssname fresh 2) (stack_vars sf) = Some (Ptr pF) ->
++    rsv_ok st fp rs pR (length (hd_roots fs x ys e')) pF ->
++    (forall a, rsv_bytes pR (length (hd_roots fs x ys e')) pF a -> X a) ->
++    LLVM_sim.tinfo_local tinfo sf ->
++    env_rel (occurs_free (Econstr x t ys e')) rho env sf st ->
++    LLVM_sim.sim_result_x cenv fds heap_inv G tinfo st stk fp rs vsr v X
++      (Flatten_sem.run ctx (denote_ocfg B va (Anon (Zpos f0), Anon (Zpos (Pos.succ f0)))) (st, ((sf, stk), G))).
++  Proof.
++    intros IH Hne Hget Hbo' Hsub Hub Hdis Henv Etr Hbin Hb0 Ha Hg HI F1 F2 Hrsv HX Htl Hrel.
++    pose proof (LLVM_sim_cases_constr.alloc_block_sim cenv prim_of fds heap_inv G ctx tinfo main
++                  Hmut Htinfo_range G_funs Hprog) as ABS.
++    pose proof (LLVM_sim_cases_constr.gc_reload_fgoal cenv fds heap_inv gc G ctx tinfo
++                  Hmut Hgc Htinfo_range ctx_gc G_gc) as GRF.
++    set (roots := hd_roots fs x ys e') in *.
++    set (cw := (hd_nwords ys + chunk_words e')%N).
++    set (Q := LLVM_sim.sim_result_x cenv fds heap_inv G tinfo st stk fp rs vsr v X).
++    assert (HQ : LLVM_sim_cases_constr.closedP Q)
++      by (intros t1 t2 E H; eapply LLVM_sim_cases_read.sim_result_x_eutt; [symmetry; exact E|exact H]).
++    assert (HQo : forall t0, ends_in_oom t0 -> Q t0) by (intros t0 H; left; exact H).
++    eapply (LLVM_sim_cases_constr.run_jump ctx va B _ _ _ _ Q HQ Hg);
++      [rewrite LLVM_sim.flatB_phis, cblock_eq; reflexivity|].
++    eapply LLVM_sim_cases_read.sim_result_x_eutt; [apply (LLVM_sim_cases_constr.tail_of_flat ctx va)|].
++    rewrite ccode_gc_blk_rsv. fold roots. fold cw.
++    destruct (LLVM_sim_cases_constr.ccode_gc_blk fs env x ys e' fresh f0) as (_ & Et). rewrite Et, cblock_id.
++    cbn [blk_id hd_gc_blk].
++    (* the link, with the reserved slots *)
++    assert (HnR : forall y k, env y <> ssname fresh k).
++    { intros y k E. destruct (Henv y) as [H1 H2].
++      destruct (classic (occurs_free (Econstr x t ys e') y)) as [Hy|Hy].
++      - destruct (H1 Hy) as [E'|(s & k' & Hs & E')]; rewrite E' in E.
++        + symmetry in E. exact (ssname_not_pos _ _ _ E).
++        + apply ssname_inj in E. lia.
++      - rewrite (H2 Hy) in E. symmetry in E. exact (ssname_not_pos _ _ _ E). }
++    assert (Hnf : forall y, Flatten_sem.is_flat (env y) = false) by (intros y; eapply LLVM_sim.env_ok_not_flat; eauto).
++    assert (Hroots : forall r, In r roots -> occurs_free (Econstr x t ys e') r /\ is_fun fs r = false).
++    { intros r Hr. split; [apply (LLVM_sim_cases_constr.root_fv fds x t ys e' r Hr)|apply hd_roots_spec in Hr; tauto]. }
++    destruct (la_pre_run_rsv va env fresh roots _ rho sf stk st fp rs vsr pR pF 10 ltac:(discriminate) ltac:(discriminate)
++                HI Htl Hroots Hrel HnR Hnf F1 F2 Hrsv)
++      as (st8 & fF & eR & sR & rs1 & vs1' & a_fp & Hor & HI8 & Hff & Hsl & Hlrs1 & Hlvs1 &
++          Hget1 & Hrs1 & Hacc & HRend & Hafp & Eh8 & Ef8 & Haid8 & Hout8 & Hnew).
++    set (sf10 := upd_local_sf sf (Maps.add (ssname fresh 10) (Ptr fp) (stack_vars sf))) in *.
++    set (prevI := (IVoid 0%Z, INSTR_Store ((DTYPE_Pointer : dtyp), EXP_Ident (ID_Local (ssname fresh 10)))
++                                ((DTYPE_Pointer : dtyp), cexp (gep_tinfo 4)) [], []) : instr_id * instr dtyp * list (metadata dtyp)).
++    set (rest1 := (gc_callI :: ccode (reload_code fresh (EXP_Ident (ID_Local (ssname fresh 1)))
++                                       (TYPE_Array (N.of_nat (length roots)) val_ty) 0 roots) ++ [prevI])%list).
++    set (tmt := (IVoid 5%Z, TERM_Br_1 (Anon (Zpos (Pos.succ (Pos.succ f0)))), []) : instr_id * terminator dtyp * list (metadata dtyp)).
++    set (K := LLVM_sim.continue va B (Anon (Zpos (Pos.succ f0)))).
++    destruct (flat_tail_orig va stk G _ st sf st8 sf10 Hor c_g c_g sf (gc_nallocI (N.to_nat cw) :: rest1) tmt K
++                (Pos.le_refl _) (Flatten_sem.agree_except_refl _ _ _))
++      as (c8 & sfF8 & Hc8 & Hag8 & E8).
++    eapply LLVM_sim_cases_read.sim_result_x_eutt; [exact E8|].
++    (* the requested size, in [thread_info] *)
++    pose proof HI8 as (_ & Hok8 & _).
++    pose proof HI as (_ & Hok0 & (Hm0 & _) & _).
++    destruct (LLVM_sim.tinfo_field_ex tinfo Htinfo_range off_nalloc ltac:(unfold off_nalloc; lia) ltac:(unfold off_nalloc; lia))
++      as (aN & HaN).
++    pose proof (LLVM_sim.ptr_off_int _ _ _ HaN) as EaN.
++    assert (Htl10 : LLVM_sim.tinfo_local tinfo sf10) by (apply LLVM_sim.tinfo_local_write; [exact Htl|unfold ssname; discriminate]).
++    assert (Ev6 : exp_eval st8 sf10 stk G (Some (DTYPE_I 64 : dtyp)) (dlit (N.to_nat cw)) (I64 (Z.of_nat (N.to_nat cw))))
++      by (unfold dlit; apply exp_eval_lit64).
++    pose proof (LLVM_sim_cases_constr.eval_gep_tinfo_field st8 sf10 stk G tinfo 5 8224 aN (Some (DTYPE_Pointer : dtyp)) Htl10
++                  ltac:(right; right; right; reflexivity) HaN) as Ep6.
++    assert (WN : writable_word st8 aN).
++    { pose proof Hok8 as (Hf8 & _). apply (Hf8 off_nalloc aN); [right; right; right; left; reflexivity|exact HaN]. }
++    destruct (instr_store_word_aid va 0%Z _ _ (Z.of_nat (N.to_nat cw)) aN st8 sf10 stk G Ev6 Ep6 WN) as (st6 & R6 & Rn6 & P6 & A6).
++    destruct (Flatten_sem.flat_tail_instr ctx va c_g c8 (gc_nallocI (N.to_nat cw)) rest1 tmt K st8 sf10 sfF8 stk G st6 sf10 stk G)
++      as (Hc9 & sfF9 & Hag9 & E9).
++    { split; [exact I|apply LLVM_sim_cases_constr.noflat_gep_tinfo]. }
++    { split; eexists; [exact Ev6|exact Ep6]. }
++    { exact Hc8. }
++    { exact Hag8. }
++    { exact R6. }
++    eapply LLVM_sim_cases_read.sim_result_x_eutt; [exact E9|].
++    pose proof P6 as (Eh6 & Ef6 & _ & Hout6 & Hw6 & Hrw6 & Hrp6).
++    (* the invariant after the store *)
++    assert (HWn : forall a, field_addr tinfo off_nalloc a -> in_heap st8 a).
++    { intros a Hza. eapply (LLVM_sim.field_addr_in_heap tinfo Htinfo_range st8 off_nalloc); [exact Hok8|simpl; auto 6|exact Hza]. }
++    assert (Hms6 : LLVM_sim.mstep st8 st6 (field_addr tinfo off_nalloc)).
++    { split; [exact Eh6|]. split; [|split].
++      - intros a Hn _. apply Hout6. intros Hza. apply Hn. unfold field_addr. lia.
++      - intros a _. apply A6.
++      - exists []. split; [rewrite Ef6; symmetry; apply LLVM_sim.push_top_nil|constructor]. }
++    pose proof Hok8 as (_ & _ & alloc & limit & Hal8 & Hli8 & Halg & Hle8 & _).
++    assert (Hal6 : field st6 tinfo off_alloc alloc).
++    { eapply LLVM_sim.field_frame; [exact Hal8|]. intros a Hza. apply Hout6. unfold off_alloc, off_nalloc in *. lia. }
++    assert (HI6 : INV st6 fF (rs1 ++ rs) (vs1' ++ vsr)).
++    { eapply (LLVM_sim.INV_mstep cenv fds heap_inv G tinfo Hmut Htinfo_range st8 st6 (field_addr tinfo off_nalloc));
++        [exact HI8|exact Hms6| | |exact Hal8|exact Hli8|exact Hal6|lia|exact Halg|reflexivity].
++      - intros a Hza. right; right; right. exact Hza.
++      - intros a Hza Hb. unfold field_addr, off_nalloc, off_fp in Hza, Hb. lia. }
++    assert (Hk86 : keeps_stack st8 st6 (rs1 ++ rs)) by (eapply LLVM_sim.keeps_stack_mstep; [exact Hms6|exact HWn]).
++    assert (Hff6 : LLVM_sim.frame_fields st6 fF eR sR fp) by exact (frame_fields_keep st8 st6 fF eR sR fp _ _ HI8 Hff Hk86).
++    (* the reserved bytes and the fields of [thread_info] only were written *)
++    pose proof Hrsv as (_ & _ & Hrnh & _).
++    assert (Hk06 : LLVM_sim.keeps_stack_x st st6 rs X).
++    { split; [|split; [|split]].
++      - intros a (Hza & _). apply allocd_aid. rewrite A6, Haid8. apply allocd_aid, Hza.
++      - intros a (_ & Hnh). rewrite (in_heap_same _ _ _ Eh6), (in_heap_same _ _ _ Eh8). exact Hnh.
++      - intros a (Hza & Hnh) Hs Hx. rewrite Hout6.
++        + apply Hout8; [intros Hr; apply Hx, HX, Hr|].
++          intros Hf. apply Hnh. eapply (LLVM_sim.field_addr_in_heap tinfo Htinfo_range st off_fp); [exact Hok0|simpl; auto 6|exact Hf].
++        + intros Hb. apply Hnh. eapply (LLVM_sim.field_addr_in_heap tinfo Htinfo_range st off_nalloc); [exact Hok0|simpl; auto 6|].
++          unfold field_addr. lia.
++      - intros a _. rewrite A6. apply Haid8. }
++    assert (F1' : RM.find (ssname fresh 1) (stack_vars sf10) = Some (Ptr pR)).
++    { unfold sf10. rewrite stack_vars_upd, rfind_add_neq; [exact F1|]. intros E. apply ssname_inj in E. lia. }
++    assert (F10 : RM.find (ssname fresh 10) (stack_vars sf10) = Some (Ptr fp))
++      by (unfold sf10; rewrite stack_vars_upd; apply rfind_add_eq).
++    apply (GRF va Q c_g fresh roots st6 fF eR sR rs1 sf10 stk fp rs vsr vs1' pR (N.to_nat cw) [] tmt K HQ HQo HI6 Hff6
++             (LLVM_sim.slots_from_state _ _ _ _ _ Hsl) Hlrs1 Hlvs1); [| | | |exact HRend|exact F1'|exact F10|exact Htl10| |lia|exact Hag9].
++    - intros i r Hr. destruct (Hrs1 i r Hr) as (q & Hq & Eq). rewrite Eq, (LLVM_sim.ptr_off_int _ _ _ Hq). reflexivity.
++    - pose proof (LLVM_sim_cases_constr.prog_chunk_max cenv fds main Hprog x t ys e' Hsub Hne) as Hc. fold cw in Hc.
++      rewrite N_nat_Z. exact Hc.
++    - exists aN. split; [exact HaN|exact Rn6].
++    - intros b Hb. destruct (Hacc b Hb) as (aid & Haid & Hac). exists aid. rewrite A6. split; [exact Haid|exact Hac].
++    - intros stf zs HIf Hfx Hroomf Hstf Lz.
++      eapply (LLVM_sim_cases_constr.fgoal_term ctx va G); [exact HQ|exact I|exact I|apply LLVM_instr_lemmas.term_br_1|].
++      intros sfR' Hag. cbn [LLVM_sim.continue].
++      apply (sim_result_ext_x st stf).
++      { destruct Hfx as ((ks & Fk & Kk) & Kf). split.
++        - exists ks. split; [rewrite Fk, Ef6, Ef8; reflexivity|].
++          eapply Forall_impl; [|exact Kk]. intros k Hk Han. apply Hk. destruct Hk06 as (B1 & B2 & _).
++          split; [apply B1, Han|apply B2, Han].
++        - eapply keeps_stack_x_trans; [exact Hk06|]. destruct Kf as (K1 & K2 & K3 & K4).
++          split; [exact K1|split; [exact K2|split; [|exact K4]]].
++          intros a Hza Hs Hx. apply K3; [exact Hza|]. intros (r & Hr & Hra). apply in_app_iff in Hr. destruct Hr as [Hr|Hr].
++          + apply Hx, HX, Hnew. left. exists r. auto.
++          + apply Hs. exists r. auto. }
++      eapply (ABS x t ys e' rho v vs env fresh f0 b0 rest0 c0 B va c_a stf stf sfR' stk fp rs vsr
++                (Anon (Zpos (Pos.succ f0))) (map I64 zs)); eauto.
++      + apply LLVM_sim_cases_constr.fext_refl.
++      + unfold LLVM_sim.tinfo_local. rewrite (Hag _ (Flatten_sem.is_flat_Name _)).
++        rewrite stack_vars_upd, LLVM_instr_lemmas.reload_locals_other.
++        * exact Htl10.
++        * intros k _ E. unfold ssname in E. discriminate.
++      + fold cw. rewrite <- (N_nat_Z cw). exact Hroomf.
++      + intros y Hy Hf. destruct (Hrel y Hy) as (v' & Hv & Hc). rewrite Hf in Hc. destruct Hc as (rho' & ->). eauto.
++      + exact (LLVM_sim_cases_constr.join_rel _ _ roots vs1' zs Hget1 Hstf).
++      + right. split; [reflexivity|]. apply LLVM_sim_cases_constr.Forall2_seq_map; [exact Lz|].
++        intros j z Hj. rewrite (Hag _ (Flatten_sem.is_flat_ssname _ _)), stack_vars_upd.
++        replace (1000 + j)%nat with (1000 + (0 + j))%nat by lia. apply LLVM_sim_cases_constr.reload_locals_find, Hj.
++  Qed.
++
++
++  Lemma sim_entry_constr_head x t ys e' rho v vs :
++    ys <> [] ->
++    get_list ys rho = Some vs ->
++    sim_stmt (M.set x (Vconstr t vs) rho) e' v ->
++    sim_entry rho (Econstr x t ys e') v.
++  Proof.
++    intros Hne Hget IH env fresh blks f' B va c st sf stk fp rs vsr X
++      Hbo Hsub Hub Hdis Henv Htr Hbin HI Htl Hrel Hrsv.
++    pose proof (LLVM_sim_cases_constr.alloc_block_sim cenv prim_of fds heap_inv G ctx tinfo main
++                  Hmut Htinfo_range G_funs Hprog) as ABS.
++    assert (Hleb : N.leb (hd_nwords ys) 0 = false) by (unfold hd_nwords; apply N.leb_gt; lia).
++    inversion Hbo as [? ? ? ? _ _ _ Hbo'| | | | | |]; subst.
++    destruct (tr (hd_env fs env fresh x ys e') (chunk_words e') e' (Pos.succ fresh)) as [blks0 f0] eqn:E.
++    rewrite (tr_constr_head go ga prim_of fs env 0%N x t ys e' fresh blks0 f0 Hne Hleb E) in Htr.
++    injection Htr as <- <-.
++    destruct (translate_cfg_entry go ga prim_of fs _ _ e' _ blks0 f0 E) as (b0 & rest0 & q & -> & _).
++    set (roots := hd_roots fs x ys e') in *.
++    set (nr := length roots).
++    set (cw := (hd_nwords ys + chunk_words e')%N).
++    destruct (Hbin (hd_gc_blk fs env x ys e' fresh f0) ltac:(left; reflexivity)) as (c_g & Hg).
++    destruct (Hbin (hd_alloc_blk go ga fs env x t ys e' fresh f0 (entry_id (b0 :: rest0) f0)) ltac:(right; left; reflexivity))
++      as (c_a & Ha).
++    destruct (Hbin b0 ltac:(right; right; left; reflexivity)) as (c0 & Hb0).
++    assert (Hbin0 : LLVM_sim.blocks_in B (b0 :: rest0)) by (intros b Hb; apply Hbin; right; right; right; exact Hb).
++    cbn [blk_id hd_gc_blk hd_alloc_blk] in Hg, Ha.
++    unfold LLVM_sim.hd_allocas, LLVM_sim.hd_rest in Hrsv |- *. cbn [LLVM_sim.hd_blk] in Hrsv |- *.
++    destruct (LLVM_sim_cases_constr.ccode_check_blk fs x ys e' fresh f0) as (Ec & Et & Ei). fold roots in Ec.
++    rewrite Ec in Hrsv |- *. rewrite Et.
++    rewrite <- (cblock_id (hd_check_blk fs x ys e' fresh f0)), Ei.
++    cbn [filter Hoist.is_static_alloca] in Hrsv.
++    unfold LLVM_sim.other_instr. cbn [filter Hoist.is_static_alloca negb].
++    set (Q := LLVM_sim.sim_result_x cenv fds heap_inv G tinfo st stk fp rs vsr v X).
++    assert (HQ : LLVM_sim_cases_constr.closedP Q)
++      by (intros t1 t2 E' H; eapply LLVM_sim_cases_read.sim_result_x_eutt; [symmetry; exact E'|exact H]).
++    match goal with |- Q (Flatten_sem.run ctx (Flatten_sem.flat_tail _ ?l ?tm _ ?K) _) =>
++      enough (Hf : LLVM_sim_cases_constr.fgoal ctx va G Q c l tm K st sf stk)
++        by (apply Hf; [lia|apply Flatten_sem.agree_except_refl]) end.
++    (* the reserved root array and frame *)
++    pose proof Hrsv as (Hent & Hdj & Hbf & HXp & HXc).
++    inversion Hent as [|? ? HeR Hent1]; subst. inversion Hent1 as [|? ? HeF _]; subst.
++    destruct HeR as (pR & HbR & HpR0 & HpRend & HpRb). destruct HeF as (pF & HbF & HpF0 & HpFend & HpFb).
++    cbn [LLVM_sim.alloca_size] in HpRend, HpRb, HpFend, HpFb.
++    rewrite LLVM_instr_lemmas.sizeof_arr_i64 in HpRend, HpRb. rewrite LLVM_instr_lemmas.sizeof_frame in HpFend, HpFb.
++    rewrite N2Z.inj_mul, nat_N_Z in HpRend, HpRb. fold nr in HpRend, HpRb.
++    unfold LLVM_sim.rsv_block in HbR, HbF. cbn [LLVM_sim.alloca_reg fst] in HbR, HbF.
++    assert (HRF : nr = 0%nat \/ ptr_to_int pR + 8 * Z.of_nat nr <= ptr_to_int pF).
++    { destruct nr as [|k] eqn:Enr; [left; reflexivity|right].
++      inversion Hbf as [|? ? Hb0' _]; subst. inversion Hb0' as [|? ? Hb1 _]; subst.
++      pose proof (Hb1 pR pF HbR HbF) as H. cbn [LLVM_sim.alloca_size] in H.
++      rewrite LLVM_instr_lemmas.sizeof_arr_i64, N2Z.inj_mul, nat_N_Z in H. fold nr in H. rewrite Enr in H. apply H. lia. }
++    pose proof (ptr_to_int_range pR) as RgR.
++    assert (Hrsv_ok : rsv_ok st fp rs pR (length roots) pF).
++    { fold nr. split; [|split; [|split; [|split; [|split; [|split; [|split]]]]]].
++      - intros a Hza. apply HpRb. exact Hza.
++      - intros a Hza. apply HpFb. exact Hza.
++      - intros a [Hza|Hza].
++        + destruct (HpRb a Hza) as [Hx _]. destruct (HXp a Hx) as ((_ & Hh) & Hs). split; assumption.
++        + destruct (HpFb a Hza) as [Hx _]. destruct (HXp a Hx) as ((_ & Hh) & Hs). split; assumption.
++      - intros frs Hc g Hgg a Hga [Hza|Hza].
++        + exact (HXc frs Hc g Hgg a Hga (proj1 (HpRb a Hza))).
++        + exact (HXc frs Hc g Hgg a Hga (proj1 (HpFb a Hza))).
++      - destruct HRF as [H|H]; [left; exact H|right; left; exact H].
++      - unfold nr in *. destruct HRF as [H|H]; [rewrite H; lia|lia].
++      - exact HpFend.
++      - exact HpF0. }
++    assert (HX : forall a, rsv_bytes pR (length roots) pF a -> X a).
++    { intros a [Hza|Hza]; [apply (HpRb a Hza)|apply (HpFb a Hza)]. }
++    pose proof HI as (Hhi & Hok & Hmem & Hdis' & Hfp & Hss & Hsk & Hroots).
++    pose proof Hok as (Hflds & _ & alloc & limit & Ha0 & Hl0 & Halign & Hle & Hinh & Hwr & _).
++    pose proof Ha0 as (aA & HaA & HrA). pose proof Hl0 as (aL & HaL & HrL).
++    (* 3, 4: alloc and limit *)
++    pose proof (LLVM_sim_cases_constr.eval_gep_tinfo_field st sf stk G tinfo 0 0 aA (Some (DTYPE_Pointer : dtyp)) Htl (or_introl eq_refl) HaA) as Ev3.
++    eapply (LLVM_sim_cases_constr.fgoal_instr ctx va G); [exact HQ| |eexists; exact Ev3|apply (LLVM_instr_lemmas.instr_load_ptr ctx va _ _ aA alloc); [exact Ev3|exact HrA]|].
++    { split; [apply Flatten_sem.is_flat_ssname|apply LLVM_sim_cases_constr.noflat_gep_tinfo]. }
++    set (sf3 := upd_local_sf sf (Maps.add (ssname fresh 3) (Ptr alloc) (stack_vars sf))).
++    assert (Htl3 : LLVM_sim.tinfo_local tinfo sf3) by (apply LLVM_sim.tinfo_local_write; [exact Htl|unfold ssname; discriminate]).
++    pose proof (LLVM_sim_cases_constr.eval_gep_tinfo_field st sf3 stk G tinfo 1 8 aL (Some (DTYPE_Pointer : dtyp)) Htl3 (or_intror (or_introl eq_refl)) HaL) as Ev4.
++    eapply (LLVM_sim_cases_constr.fgoal_instr ctx va G); [exact HQ| |eexists; exact Ev4|apply (LLVM_instr_lemmas.instr_load_ptr ctx va _ _ aL limit); [exact Ev4|exact HrL]|].
++    { split; [apply Flatten_sem.is_flat_ssname|apply LLVM_sim_cases_constr.noflat_gep_tinfo]. }
++    set (sf4 := upd_local_sf sf3 (Maps.add (ssname fresh 4) (Ptr limit) (stack_vars sf3))).
++    (* 5: avail *)
++    assert (Ev5 : exp_eval st sf4 stk G None
++              (OP_IBinop (Sub false false) (DTYPE_I 64 : dtyp)
++                 (OP_Conversion (CONV_Impure Ptrtoint) (DTYPE_Pointer : dtyp) (EXP_Ident (ID_Local (ssname fresh 4))) (DTYPE_I 64 : dtyp))
++                 (OP_Conversion (CONV_Impure Ptrtoint) (DTYPE_Pointer : dtyp) (EXP_Ident (ID_Local (ssname fresh 3))) (DTYPE_I 64 : dtyp)))
++              (I64 (ptr_to_int limit - ptr_to_int alloc))).
++    { apply exp_eval_sub; apply exp_eval_ptrtoint, exp_eval_local; unfold sf4, sf3.
++      - rewrite LLVM_instr_lemmas.stack_vars_upd. apply LLVM_instr_lemmas.rfind_add_eq.
++      - rewrite !LLVM_instr_lemmas.stack_vars_upd, LLVM_instr_lemmas.rfind_add_neq; [apply LLVM_instr_lemmas.rfind_add_eq|].
++        intros E'. apply ssname_inj in E'. lia. }
++    eapply (LLVM_sim_cases_constr.fgoal_instr ctx va G); [exact HQ| |eexists; exact Ev5|apply LLVM_instr_lemmas.instr_op, Ev5|].
++    { split; [apply Flatten_sem.is_flat_ssname|]. cbn. repeat split; apply Flatten_sem.is_flat_ssname. }
++    set (sf5 := upd_local_sf sf4 (Maps.add (ssname fresh 5) (I64 (ptr_to_int limit - ptr_to_int alloc)) (stack_vars sf4))).
++    (* 6: the comparison *)
++    set (bb := (Z.of_nat (8 * N.to_nat cw) mod 2 ^ 64 <=? (ptr_to_int limit - ptr_to_int alloc) mod 2 ^ 64)).
++    assert (Ev6 : exp_eval st sf5 stk G None
++              (OP_ICmp false Uge (DTYPE_I 64 : dtyp) (EXP_Ident (ID_Local (ssname fresh 5))) (dlit (8 * N.to_nat cw)))
++              (I1 bb)).
++    { apply exp_eval_uge; [|apply exp_eval_lit64]. apply exp_eval_local. unfold sf5.
++      rewrite LLVM_instr_lemmas.stack_vars_upd. apply LLVM_instr_lemmas.rfind_add_eq. }
++    eapply (LLVM_sim_cases_constr.fgoal_instr ctx va G); [exact HQ| |eexists; exact Ev6|apply LLVM_instr_lemmas.instr_op, Ev6|].
++    { split; [apply Flatten_sem.is_flat_ssname|]. cbn. split; [apply Flatten_sem.is_flat_ssname|exact I]. }
++    set (sf6 := upd_local_sf sf5 (Maps.add (ssname fresh 6) (I1 bb) (stack_vars sf5))).
++    (* the branch *)
++    assert (Ev7 : exp_eval st sf6 stk G (Some (DTYPE_I 1 : dtyp)) (EXP_Ident (ID_Local (ssname fresh 6))) (I1 bb)).
++    { apply exp_eval_local. unfold sf6. rewrite LLVM_instr_lemmas.stack_vars_upd. apply LLVM_instr_lemmas.rfind_add_eq. }
++    eapply (LLVM_sim_cases_constr.fgoal_term ctx va G); [exact HQ|apply Flatten_sem.is_flat_ssname|eexists; exact Ev7|apply LLVM_instr_lemmas.term_br, Ev7|].
++    intros sf6' Hag6. cbn [LLVM_sim.continue].
++    assert (Hfind : forall r, (forall k, (3 <= k <= 6)%nat -> r <> ssname fresh k) -> Flatten_sem.is_flat r = false ->
++                              RM.find r (stack_vars sf6') = RM.find r (stack_vars sf)).
++    { intros r Hr Hfl. rewrite (Hag6 r Hfl). unfold sf6, sf5, sf4, sf3.
++      rewrite !LLVM_instr_lemmas.stack_vars_upd.
++      rewrite !LLVM_instr_lemmas.rfind_add_neq; [reflexivity|..]; intros E'; (eapply Hr; [|symmetry; exact E']); lia. }
++    assert (Htl6 : LLVM_sim.tinfo_local tinfo sf6').
++    { unfold LLVM_sim.tinfo_local. rewrite Hfind; [exact Htl| |reflexivity].
++      intros k _ E'. unfold ssname in E'. discriminate. }
++    assert (Hrel6 : env_rel (occurs_free (Econstr x t ys e')) rho env sf6' st).
++    { intros y Hy. destruct (Hrel y Hy) as (v' & Hv & Hc). exists v'. split; [exact Hv|].
++      destruct (is_fun fs y); [exact Hc|]. destruct Hc as (z & Hz & Hs). exists z. split; [|exact Hs].
++      rewrite Hfind; [exact Hz| |eapply LLVM_sim.env_ok_not_flat; eauto].
++      intros k _. eapply (LLVM_sim.env_ok_not_ssname cenv prim_of); eauto. lia. }
++    destruct bb eqn:Ebb.
++    - (* enough room: allocate directly *)
++      assert (Hroom : room st tinfo (Z.of_N cw)).
++      { exists alloc, limit. split; [exact Ha0|]. split; [exact Hl0|].
++        pose proof (LLVM_sim_cases_constr.prog_chunk_small cenv fds main Hprog x t ys e' Hsub Hne) as Hc8. fold cw in Hc8.
++        unfold bb in Ebb. apply Z.leb_le in Ebb.
++        pose proof (ptr_to_int_range limit). pose proof (ptr_to_int_range alloc).
++        rewrite Nat2Z.inj_mul, N_nat_Z in Ebb. rewrite !Z.mod_small in Ebb; lia. }
++      destruct (LLVM_sim_cases_constr.roots_words cenv fds G tinfo _ rho env sf6' st roots Hrel6) as (wsd & Hw1 & Hw2).
++      { intros r Hr. split; [apply (LLVM_sim_cases_constr.root_fv fds x t ys e' r Hr)|apply hd_roots_spec in Hr; tauto]. }
++      apply LLVM_sim.sim_result_x_of.
++      eapply (ABS x t ys e' rho v vs env fresh f0 b0 rest0 c0 B va c_a st st sf6' stk fp rs vsr); eauto.
++      + apply LLVM_sim_cases_constr.fext_refl.
++      + intros y Hy Hf. destruct (Hrel y Hy) as (v' & Hv & Hc). rewrite Hf in Hc. destruct Hc as (rho' & ->). eauto.
++    - (* collect *)
++      assert (F1 : RM.find (ssname fresh 1) (stack_vars sf6') = Some (Ptr pR)).
++      { rewrite Hfind; [exact HbR| |apply Flatten_sem.is_flat_ssname]. intros k Hk E'. apply ssname_inj in E'. lia. }
++      assert (F2 : RM.find (ssname fresh 2) (stack_vars sf6') = Some (Ptr pF)).
++      { rewrite Hfind; [exact HbF| |apply Flatten_sem.is_flat_ssname]. intros k Hk E'. apply ssname_inj in E'. lia. }
++      exact (gc_path_rsv x t ys e' rho v vs env fresh f0 b0 rest0 c0 B va c_a c_g st sf6' stk fp rs vsr pR pF X
++               IH Hne Hget Hbo' Hsub Hub Hdis Henv E Hbin0 Hb0 Ha Hg HI F1 F2 Hrsv_ok HX Htl6 Hrel6).
++  Qed.
++
++  Lemma sim_entry_constr x t ys e' rho v vs :
++    get_list ys rho = Some vs ->
++    sim_stmt (M.set x (Vconstr t vs) rho) e' v ->
++    sim_entry (M.set x (Vconstr t vs) rho) e' v ->
++    sim_entry rho (Econstr x t ys e') v.
++  Proof.
++    intros Hget IHs IHe. destruct ys as [|y ys0].
++    - cbn in Hget. injection Hget as <-.
++      exact (LLVM_sim_cases_read.sim_entry_constr_nil cenv prim_of fds heap_inv G ctx tinfo main Hprog x t e' rho v IHe).
++    - apply sim_entry_constr_head with (vs := vs); [discriminate|exact Hget|exact IHs].
    Qed.
  
    (* ================================================================ *)
-@@ -2296,7 +3462,7 @@ Section CallCases.
+@@ -2296,7 +3835,7 @@ Section CallCases.
      get_list ys rho = Some vs_a ->
      find_def f' fl = Some (ft', xs, e_body) ->
      set_lists xs vs_a (def_funs fl fl rho' rho') = Some rho'' ->
@@ -2137,7 +2510,7 @@ index 1556bf2..07a3d95 100644
      sim_stmt_fr (M.set x v rho) e' v' ->
      sim_stmt_fr rho (Eletapp x f ft ys e') v'.
    Proof. apply sim_case_letapp_of_la_spec, la_spec_holds. Qed.
-@@ -2336,11 +3502,11 @@ Section CallCases.
+@@ -2336,11 +3875,11 @@ Section CallCases.
      get_list ys rho = Some vs ->
      find_def f' fl = Some (t, xs, e) ->
      set_lists xs vs (def_funs fl fl rho' rho') = Some rho'' ->
@@ -2151,7 +2524,7 @@ index 1556bf2..07a3d95 100644
    Qed.
  
    (** The [Eletapp] case, with the premises of [BStep_letapp]. *)
-@@ -2349,13 +3515,13 @@ Section CallCases.
+@@ -2349,13 +3888,13 @@ Section CallCases.
      get_list ys rho = Some vs ->
      find_def f' fl = Some (t, xs, e_body) ->
      set_lists xs vs (def_funs fl fl rho' rho') = Some rho'' ->
@@ -2489,6 +2862,72 @@ index fc772f3..28fbfd6 100644
 +  Qed.
 +
  End CasesRead.
+diff --git a/theories/CodegenLLVM/LLVM_sim_exp.v b/theories/CodegenLLVM/LLVM_sim_exp.v
+index 2262f2c..af3ccab 100644
+--- a/theories/CodegenLLVM/LLVM_sim_exp.v
++++ b/theories/CodegenLLVM/LLVM_sim_exp.v
+@@ -94,22 +94,48 @@ Section SimExp.
+   Variable main : term.exp.
+   Hypothesis Hprog : llvm_restricted cenv fds main.
+ 
+-  Theorem sim_exp : forall rho e v n,
+-    bstep_e pfs cenv rho e v n -> sim_stmt cenv prim_of fds heap_inv G ctx tinfo main rho e v.
++  Notation sim_stmt := (sim_stmt cenv prim_of fds heap_inv G ctx tinfo main).
++  Notation sim_entry := (sim_entry cenv prim_of fds heap_inv G ctx tinfo main).
++
++  (** Every terminating evaluation is simulated, both from an arbitrary
++      block ([sim_stmt]) and from the entry block of a function body whose
++      allocas are hoisted ([sim_entry]). *)
++  Theorem sim_exp_both : forall rho e v n,
++    bstep_e pfs cenv rho e v n -> sim_stmt rho e v /\ sim_entry rho e v.
+   Proof using All.
+     induction 1.
+-    - (* Econstr *) subst.
+-      eapply LLVM_sim_cases_constr.sim_case_constr; eassumption.
+-    - (* Eproj *) eapply LLVM_sim_cases_read.sim_case_proj; eassumption.
+-    - (* Ecase *) eapply LLVM_sim_cases_read.sim_case_case; eassumption.
+-    - (* Eapp *) eapply LLVM_sim_cases_call.sim_case_app; eassumption.
+-    - (* Eletapp *) eapply LLVM_sim_cases_call.sim_case_letapp; eassumption.
+-    - (* Efun *) eapply LLVM_sim_cases_call.sim_case_fun; eassumption.
+-    - (* Eprim_val *) subst.
+-      eapply LLVM_sim_cases_read.sim_case_prim_val; eassumption.
++    - (* Econstr *) subst. destruct IHbstep_e as [IHs IHe]. split.
++      + eapply LLVM_sim_cases_constr.sim_case_constr; eassumption.
++      + eapply LLVM_sim_cases_call.sim_entry_constr; eassumption.
++    - (* Eproj *) destruct IHbstep_e as [IHs IHe]. split.
++      + eapply LLVM_sim_cases_read.sim_case_proj; eassumption.
++      + eapply LLVM_sim_cases_read.sim_entry_proj; eassumption.
++    - (* Ecase *) destruct IHbstep_e as [IHs _].
++      assert (H' : sim_stmt rho (Ecase y cl) v) by (eapply LLVM_sim_cases_read.sim_case_case; eassumption).
++      split; [exact H'|]. eapply LLVM_sim_cases_read.sim_entry_case; eassumption.
++    - (* Eapp *) destruct IHbstep_e as [_ IHe].
++      assert (H' : sim_stmt rho (Eapp f t ys) v) by (eapply LLVM_sim_cases_call.sim_case_app; eassumption).
++      split; [exact H'|]. eapply LLVM_sim_cases_read.sim_entry_app; eassumption.
++    - (* Eletapp *) destruct IHbstep_e1 as [_ IHb]. destruct IHbstep_e2 as [IHks IHke]. split.
++      + eapply LLVM_sim_cases_call.sim_case_letapp; eassumption.
++      + eapply LLVM_sim_cases_call.sim_entry_letapp; eassumption.
++    - (* Efun: vacuous, [body_ok] excludes it *)
++      split; intros ? ? ? ? ? ? ? ? ? ? ? ? ? ? Hok; inversion Hok.
++    - (* Eprim_val *) subst. destruct IHbstep_e as [IHs IHe]. split.
++      + eapply LLVM_sim_cases_read.sim_case_prim_val; eassumption.
++      + eapply LLVM_sim_cases_read.sim_entry_prim_val; eassumption.
+     - (* Eprim: vacuous, [body_ok] excludes it *)
+-      intros ? ? ? ? ? ? ? ? ? ? ? ? ? ? Hok. inversion Hok.
+-    - (* Ehalt *) eapply LLVM_sim_cases_read.sim_case_halt; eassumption.
++      split; intros ? ? ? ? ? ? ? ? ? ? ? ? ? ? Hok; inversion Hok.
++    - (* Ehalt *)
++      assert (H' : sim_stmt rho (Ehalt x) v) by (eapply LLVM_sim_cases_read.sim_case_halt; eassumption).
++      split; [exact H'|]. eapply LLVM_sim_cases_read.sim_entry_halt; eassumption.
++  Qed.
++
++  Theorem sim_exp : forall rho e v n,
++    bstep_e pfs cenv rho e v n -> LLVM_toplevel_link.entry_result cenv prim_of fds heap_inv G ctx tinfo main rho e v.
++  Proof using All.
++    intros rho e v n H va B st sf stk fp rs vs bl fN Hbo Hsub Hub Hdis Htr Hbin HI Htl Henv.
++    eapply LLVM_sim_cases_call.entry_sim; eauto. apply (proj2 (sim_exp_both rho e v n H)).
+   Qed.
+ 
+ End SimExp.
 diff --git a/theories/CodegenLLVM/LLVM_toplevel_link.v b/theories/CodegenLLVM/LLVM_toplevel_link.v
 index 52f63f6..a9baccc 100644
 --- a/theories/CodegenLLVM/LLVM_toplevel_link.v
@@ -2679,6 +3118,69 @@ index 96b21f3..505943f 100644
  
  (* ------------------------------------------------------------------ *)
  (** ** Reading Vellvm memory *)
+diff --git a/theories/CodegenLLVM/toplevel.v b/theories/CodegenLLVM/toplevel.v
+index ffb3363..bf385cf 100644
+--- a/theories/CodegenLLVM/toplevel.v
++++ b/theories/CodegenLLVM/toplevel.v
+@@ -1,13 +1,10 @@
+ (** * CodegenLLVM.toplevel — pipeline registration for the LambdaANF -> LLVM backend.
+     The LLVM analogue of [CodegenWasm/toplevel.v] and [Codegen/toplevel.v]: unpack
+     the [LambdaANF_FullTerm], reject the programs [buildable] excludes, run the
+-    emitter [compile_prog], flatten it ([flatten_prog]), and lift the result
+-    into a [CertiRocqTrans].  A program outside the checked fragment of the
+-    correctness theorem ([llvm_fragmentb], e.g. one with a primitive call,
+-    which is how remapped constants are compiled) also gets the allocas of
+-    each function's entry block moved first ([hoist_prog]); a program in the
+-    fragment is emitted exactly as the theorem states
+-    ([LambdaANF_to_LLVM_Wrapper_fragment]). *)
++    emitter [compile_prog], flatten it ([flatten_prog]), move the allocas of each
++    function's entry block first ([hoist_prog]), and lift the result into a
++    [CertiRocqTrans].  The emitted module is the program of the correctness
++    theorem ([LambdaANF_to_LLVM_Wrapper_emitted]). *)
+ 
+ From Vellvm Require Import Syntax.LLVMAst.
+ 
+@@ -43,27 +40,27 @@ Definition LambdaANF_to_LLVM_Wrapper
+   let '(_, _, cenv, _, _, _, _, _, prog) := t in
+   let allocating p := match prim_of prims p with Some (_, true) => true | _ => false end in
+   if llvm_buildable cenv allocating prog then
+-    let m := flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) (prim_of prims) prog) in
+-    if llvm_fragmentb cenv prog then (Ret m, "")
+-    else (Ret (hoist_prog m), "The program is outside the fragment of the LLVM correctness theorem")
++    let m := hoist_prog (flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) (prim_of prims) prog)) in
++    (Ret m, if llvm_fragmentb cenv prog then ""
++            else "The program is outside the fragment of the LLVM correctness theorem")
+   else
+     (Err "The LLVM backend does not support this program: it has a boxed constructor with an ordinal of 251 or more, an allocation chunk larger than the nursery, or an allocating primitive", "").
+ 
+-(** For a program in the checked fragment, the emitted module is
+-    [flatten_prog (compile_prog ...)], the program of the correctness theorem
+-    ([LambdaANF_to_LLVM_statement.emitted]); [llvm_fragmentb_sound] and
+-    [llvm_fragment_buildable] (in [LLVM_restricted_check.v]) give
+-    [llvm_restricted] and the [llvm_buildable] premise. *)
+-Lemma LambdaANF_to_LLVM_Wrapper_fragment prims args t :
++(** For a buildable program, the emitted module is
++    [hoist_prog (flatten_prog (compile_prog ...))], the program of the
++    correctness theorem ([LambdaANF_to_LLVM_statement.emitted]); for a program
++    in the checked fragment, [llvm_fragmentb_sound] and [llvm_fragment_buildable]
++    (in [LLVM_restricted_check.v]) give [llvm_restricted] and the
++    [llvm_buildable] premise. *)
++Lemma LambdaANF_to_LLVM_Wrapper_emitted prims args t :
+   let '(_, _, cenv, _, _, _, _, _, prog) := t in
+   let allocating p := match prim_of prims p with Some (_, true) => true | _ => false end in
+   llvm_buildable cenv allocating prog = true ->
+-  llvm_fragmentb cenv prog = true ->
+   fst (LambdaANF_to_LLVM_Wrapper prims args t) =
+-    Ret (flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) (prim_of prims) prog)).
++    Ret (hoist_prog (flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) (prim_of prims) prog))).
+ Proof.
+-  destruct t as [[[[[[[[? ?] cenv] ?] ?] ?] ?] ?] prog]. cbv zeta. intros Hb Hf.
+-  unfold LambdaANF_to_LLVM_Wrapper. rewrite Hb, Hf. reflexivity.
++  destruct t as [[[[[[[[? ?] cenv] ?] ?] ?] ?] ?] prog]. cbv zeta. intros Hb.
++  unfold LambdaANF_to_LLVM_Wrapper. rewrite Hb. reflexivity.
+ Qed.
+ 
+ Definition compile_LambdaANF_to_LLVM (prims : list (primitive * positive))
 diff --git a/theories/_CoqProject b/theories/_CoqProject
 index 6738cd1..35cdb31 100644
 --- a/theories/_CoqProject

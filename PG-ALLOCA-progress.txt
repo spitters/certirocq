@@ -99,3 +99,4 @@ Current step: setup / design of the hoisting proof.
       entry_result (compiles). Next: sim_entry cases (Eproj, Eprim_val, Econstr nil/head, Eletapp,
       Ecase/Eapp/Ehalt by lifting), then sim_exp as a conjunction.
 04:26 sim_entry closed for Eproj, Eprim_val, Econstr nil, Ecase/Eapp/Ehalt (lifting) and Eletapp (no root: la_spec; roots: la_pre_run_rsv + la_frame_spec_rsv with reserved root array and frame). Remaining: chunk-head Econstr with reserved slots, sim_exp as a conjunction, toplevel.v, nonvacuity, tests.
+04:47 CLOSED: LambdaANF_to_LLVM_correct now states the correctness of the hoisted module (emitted = hoist_prog (flatten_prog (compile_prog ..))); whole CodegenLLVM chain builds, no Admitted; Print Assumptions identical to the base (print-assumptions-after-run2.txt). Pipeline hoists every program. Next: plugin + test suite, LLVM_PROOF.md, squash.
