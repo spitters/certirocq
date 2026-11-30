@@ -90,3 +90,11 @@ Current step: setup / design of the hoisting proof.
       slots; (d) the top-level link for the hoisted module. Current step: (c) la_pre_run for reserved slots,
       to check the reserve invariant on the hardest piece.
 04:10 la_pre_run_rsv (safepoint set-up of Eletapp with reserved root array and frame) and INV_link_rsv closed; wip/PG-ALLOCA/run2/rsv_part.v (appended inside Section CallCases of LLVM_sim_cases_call.v by mk_rsv.sh). Next: la_frame_spec for reserved slots (call, reload, unlink) with keeps_stack exempting the reserved bytes.
+(correction: the 04:10 entry above was written at 03:45.)
+04:11 In-place route on a local branch (wip/PG-ALLOCA/run2/wt.patch = diff against work/pg-alloca):
+      emitted := hoist_prog (flatten_prog (compile_prog ..)); LLVM_sim.fun_def hoisted; sim_entry (entry
+      block without its allocas, reserved blocks rsv_inv, keeps_stack_x) in LLVM_sim; Hoist_emit.v (shape
+      and distinct names of the emitter's entry allocas); run_allocas, entry_sim, callee_run for hoisted
+      bodies in LLVM_sim_cases_call (whole file compiles); LLVM_toplevel_link with hoisted definitions and
+      entry_result (compiles). Next: sim_entry cases (Eproj, Eprim_val, Econstr nil/head, Eletapp,
+      Ecase/Eapp/Ehalt by lifting), then sim_exp as a conjunction.

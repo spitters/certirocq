@@ -1,0 +1,1371 @@
+diff --git a/theories/CodegenLLVM/Hoist_emit.v b/theories/CodegenLLVM/Hoist_emit.v
+new file mode 100644
+index 0000000..e8a01e3
+--- /dev/null
++++ b/theories/CodegenLLVM/Hoist_emit.v
+@@ -0,0 +1,159 @@
++(** * CodegenLLVM.Hoist_emit — the static allocas of the emitter's entry blocks.
++
++    The static allocas of the first block of [translate_cfg env chunk e fresh]
++    are the root arrays and frame structs of the safepoints of the straight
++    line code at the head of [e] (an [Eletapp] with live variables, and a
++    chunk head [Econstr]); each is named [ssname k 1] or [ssname k 2] with
++    [fresh <= k], and their names are pairwise distinct. *)
++
++From Stdlib Require Import ZArith NArith List Lia Bool.
++From Stdlib Require String.
++From CertiRocq.LambdaANF Require Import term identifiers.
++From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM LLVM_emit_syntax Hoist.
++From Vellvm Require Import Syntax.LLVMAst.
++Import ListNotations.
++Local Notation exp := term.exp.
++
++Definition alloca_shape (fresh : positive) (i : instr_id * instr typ * list (metadata typ)) : Prop :=
++  exists k j t, i = (IId (ssname k j), INSTR_Alloca t [], []) /\ (fresh <= k)%positive /\
++    ((j = 1 /\ exists n, t = TYPE_Array n val_ty) \/ (j = 2 /\ t = frame_ty))%nat.
++
++Definition allocas_ok (fresh : positive) (l : code typ) : Prop :=
++  Forall (alloca_shape fresh) (List.filter is_static_alloca l) /\
++  NoDup (map (fun i => fst (fst i)) (List.filter is_static_alloca l)).
++
++Definition hd_code (blks : list (block typ)) : code typ :=
++  match blks with b :: _ => blk_code b | [] => [] end.
++
++Lemma allocas_ok_mono f f' l : (f <= f')%positive -> allocas_ok f' l -> allocas_ok f l.
++Proof.
++  intros Hle [H1 H2]. split; [|exact H2]. eapply Forall_impl; [|exact H1].
++  intros i (k & j & t & E & Hk & Ht). exists k, j, t. split; [exact E|]. split; [lia|exact Ht].
++Qed.
++
++Lemma allocas_ok_nil f : allocas_ok f [].
++Proof. split; constructor. Qed.
++
++Lemma hd_code_prepend x blks : hd_code (prepend_code x blks) = match blks with [] => [] | _ => x ++ hd_code blks end.
++Proof. destruct blks; reflexivity. Qed.
++
++Lemma filter_static_noalloca (x l : code typ) :
++  List.filter is_static_alloca x = [] -> List.filter is_static_alloca (x ++ l) = List.filter is_static_alloca l.
++Proof. intros H. rewrite List.filter_app, H. reflexivity. Qed.
++
++Lemma allocas_ok_prepend f x blks :
++  List.filter is_static_alloca x = [] -> allocas_ok f (hd_code blks) -> allocas_ok f (hd_code (prepend_code x blks)).
++Proof.
++  intros Hx H. rewrite hd_code_prepend. destruct blks as [|b r]; [apply allocas_ok_nil|].
++  unfold allocas_ok. rewrite filter_static_noalloca by exact Hx. exact H.
++Qed.
++
++Lemma spill_code_static env r t i rs : List.filter is_static_alloca (spill_code env r t i rs) = [].
++Proof. revert i. induction rs as [|y rs IH]; intros i; [reflexivity|]. cbn. apply IH. Qed.
++
++Lemma reload_code_static seed r t i rs : List.filter is_static_alloca (reload_code seed r t i rs) = [].
++Proof. revert i. induction rs as [|y rs IH]; intros i; [reflexivity|]. cbn. apply IH. Qed.
++
++Lemma store_fields_static fs env vp i ys : List.filter is_static_alloca (store_fields fs env vp i ys) = [].
++Proof. revert i. induction ys as [|y ys IH]; intros i; [reflexivity|]. cbn. apply IH. Qed.
++
++Section Main.
++Variables (go ga : ctor_tag -> N) (po : positive -> option (String.string * bool))
++          (fs : list positive).
++Notation tr := (translate_cfg go ga po fs).
++
++Lemma alloc_code_static env fresh x t ys : List.filter is_static_alloca (alloc_code go ga fs env fresh x t ys) = [].
++Proof.
++  unfold alloc_code. cbn [List.filter is_static_alloca]. rewrite List.filter_app, store_fields_static. reflexivity.
++Qed.
++
++Lemma la_frame_code_static env fresh x f ys e' :
++  List.filter is_static_alloca (la_frame_code fs env fresh x f ys e') =
++  [ (IId (ssname fresh 1), INSTR_Alloca (TYPE_Array (N.of_nat (length (la_roots fs x e'))) val_ty) [], []);
++    (IId (ssname fresh 2), INSTR_Alloca frame_ty [], []) ].
++Proof.
++  unfold la_frame_code. cbn zeta. cbn [List.filter is_static_alloca].
++  rewrite !List.filter_app, spill_code_static, reload_code_static. reflexivity.
++Qed.
++
++Lemma ssname_neq_12 s : ssname s 1 <> ssname s 2.
++Proof. intros E. apply ssname_inj in E. lia. Qed.
++
++Theorem tr_allocas_ok : forall e env chunk fresh blks f',
++  tr env chunk e fresh = (blks, f') -> allocas_ok fresh (hd_code blks).
++Proof.
++  apply (exp_ind_nested (fun e => forall env chunk fresh blks f',
++            tr env chunk e fresh = (blks, f') -> allocas_ok fresh (hd_code blks))).
++  - (* Econstr *)
++    intros x t ys e' IH env chunk fresh blks f' H.
++    destruct ys as [|y ys0] eqn:Hys.
++    + destruct (tr env chunk e' fresh) as [b0 f0] eqn:Ht.
++      rewrite (tr_constr_nil _ _ _ _ _ _ _ _ _ _ _ _ Ht) in H. injection H as <- <-.
++      apply allocas_ok_prepend; [reflexivity|eapply IH; exact Ht].
++    + assert (Hne : y :: ys0 <> []) by discriminate.
++      destruct (N.leb (hd_nwords ys) chunk) eqn:Hl; subst ys.
++      * destruct (tr env (chunk - hd_nwords (y :: ys0))%N e' (Pos.succ fresh)) as [b0 f0] eqn:Ht.
++        rewrite (tr_constr_member _ _ _ _ _ _ _ _ _ _ _ _ _ Hne Hl Ht) in H.
++        injection H as <- <-.
++        apply allocas_ok_prepend; [apply alloc_code_static|].
++        eapply allocas_ok_mono; [|eapply IH; exact Ht]. lia.
++      * destruct (tr (hd_env fs env fresh x (y :: ys0) e') (chunk_words e') e' (Pos.succ fresh)) as [b0 f0] eqn:Ht.
++        rewrite (tr_constr_head _ _ _ _ _ _ _ _ _ _ _ _ _ Hne Hl Ht) in H.
++        injection H as <- <-. cbn [hd_code hd_check_blk blk_code]. unfold allocas_ok. cbn [List.filter is_static_alloca map fst].
++        split.
++        -- repeat constructor.
++           ++ eexists _, 1%nat, _. split; [reflexivity|]. split; [lia|]. left. split; [reflexivity|eexists; reflexivity].
++           ++ eexists _, 2%nat, _. split; [reflexivity|]. split; [lia|]. right. split; reflexivity.
++        -- constructor; [|constructor; [intros []|constructor]].
++           intros [E|[]]. assert (E' : ssname fresh 2 = ssname fresh 1) by congruence. apply ssname_inj in E'. lia.
++  - (* Ecase *)
++    intros y arms _ env chunk fresh blks f' H.
++    destruct (arm_loop_d (fun ae fr => tr env 0%N ae fr) go ga arms fresh) as [[ab ae] f1] eqn:Ha.
++    rewrite (tr_case _ _ _ _ _ _ _ _ _ _ _ _ Ha) in H. injection H as <- <-. apply allocas_ok_nil.
++  - (* Eproj *)
++    intros x t n y e' IH env chunk fresh blks f' H.
++    destruct (tr env chunk e' fresh) as [b0 f0] eqn:Ht.
++    rewrite (tr_proj _ _ _ _ _ _ _ _ _ _ _ _ _ _ Ht) in H. injection H as <- <-.
++    apply allocas_ok_prepend; [reflexivity|eapply IH; exact Ht].
++  - (* Eletapp *)
++    intros x f ft ys e' IH env chunk fresh blks f' H.
++    destruct (tr (la_env fs env fresh x e') 0%N e' (Pos.succ fresh)) as [b0 f0] eqn:Ht.
++    rewrite (tr_letapp _ _ _ _ _ _ _ _ _ _ _ _ _ _ Ht) in H. injection H as <- <-.
++    pose proof (IH _ _ _ _ _ Ht) as Hk.
++    destruct (la_code_cases fs env fresh x f ys e') as [[_ E]|E]; rewrite E.
++    + apply allocas_ok_prepend; [reflexivity|]. eapply allocas_ok_mono; [|exact Hk]. lia.
++    + rewrite hd_code_prepend. destruct b0 as [|b r]; [apply allocas_ok_nil|].
++      unfold allocas_ok. rewrite List.filter_app, la_frame_code_static. cbn [app map fst].
++      destruct Hk as [Hk1 Hk2]. split.
++      * constructor; [|constructor].
++        -- eexists _, 1%nat, _. split; [reflexivity|]. split; [lia|]. left. split; [reflexivity|eexists; reflexivity].
++        -- eexists _, 2%nat, _. split; [reflexivity|]. split; [lia|]. right. split; reflexivity.
++        -- eapply Forall_impl; [|exact Hk1]. intros i (k & j & t & Ei & Hki & Ht').
++           exists k, j, t. split; [exact Ei|]. split; [lia|exact Ht'].
++      * assert (Hnin : forall j, ~ In (IId (ssname fresh j)) (map (fun i => fst (fst i)) (List.filter is_static_alloca (hd_code (b :: r))))).
++        { intros j Hin. apply in_map_iff in Hin. destruct Hin as (i & Ei & Hi).
++          rewrite Forall_forall in Hk1. destruct (Hk1 i Hi) as (k & j' & t & -> & Hk' & _).
++          cbn in Ei. assert (E' : ssname k j' = ssname fresh j) by congruence. apply ssname_inj in E'. lia. }
++        constructor.
++        -- intros [E1|Hin]; [assert (E' : ssname fresh 2 = ssname fresh 1) by congruence; apply ssname_inj in E'; lia|exact (Hnin 1%nat Hin)].
++        -- constructor; [exact (Hnin 2%nat)|exact Hk2].
++  - (* Efun *)
++    intros fds e' IH env chunk fresh blks f' H. rewrite tr_fun in H. eapply IH; exact H.
++  - (* Eapp *)
++    intros f ft ys env chunk fresh blks f' H. rewrite tr_app in H. injection H as <- <-.
++    split; constructor.
++  - (* Eprim_val *)
++    intros x pv e' IH env chunk fresh blks f' H.
++    destruct (tr env chunk e' fresh) as [b0 f0] eqn:Ht.
++    rewrite (tr_prim_val _ _ _ _ _ _ _ _ _ _ _ _ Ht) in H. injection H as <- <-.
++    apply allocas_ok_prepend; [reflexivity|eapply IH; exact Ht].
++  - (* Eprim *)
++    intros x p ys e' IH env chunk fresh blks f' H.
++    destruct (tr env 0%N e' fresh) as [b0 f0] eqn:Ht.
++    rewrite (tr_prim _ _ _ _ _ _ _ _ _ _ _ _ _ Ht) in H. injection H as <- <-.
++    apply allocas_ok_prepend; [unfold prim_call; destruct (po p) as [[? []]|]; reflexivity|eapply IH; exact Ht].
++  - (* Ehalt *)
++    intros x env chunk fresh blks f' H. rewrite tr_halt in H. injection H as <- <-. apply allocas_ok_nil.
++Qed.
++
++End Main.
+diff --git a/theories/CodegenLLVM/Hoist_flat.v b/theories/CodegenLLVM/Hoist_flat.v
+index cf3e6a3..34fc6c3 100644
+--- a/theories/CodegenLLVM/Hoist_flat.v
++++ b/theories/CodegenLLVM/Hoist_flat.v
+@@ -9,8 +9,8 @@
+     the hoisted program before flattening. *)
+ 
+ From Stdlib Require Import List Bool BinPos.
+-From Vellvm Require Import Syntax.LLVMAst.
+-From CertiRocq.CodegenLLVM Require Import Flatten Hoist.
++From Vellvm Require Import Syntax.LLVMAst Syntax.
++From CertiRocq.CodegenLLVM Require Import Flatten Hoist LLVM_convert.
+ From CertiRocq.CodegenLLVM Require Flatten_sem.
+ Import ListNotations.
+ 
+@@ -224,3 +224,31 @@ Proof.
+   unfold flatten_prog, hoist_prog. rewrite !map_map. apply map_ext.
+   intros t; destruct t; cbn; try reflexivity. rewrite flat_def_hoist. reflexivity.
+ Qed.
++
++(** Hoisting commutes with the type conversion. *)
++Lemma filter_map_comm {A B} (f : A -> B) (P : A -> bool) (Q : B -> bool) l :
++  (forall x, Q (f x) = P x) -> filter Q (map f l) = map f (filter P l).
++Proof.
++  intros H. induction l as [|x l IH]; [reflexivity|]. cbn. rewrite H. destruct (P x); cbn; rewrite IH; reflexivity.
++Qed.
++
++Lemma ccode_static (i : instr_id * instr typ * list (metadata typ)) :
++  is_static_alloca ((fun '(id, i, md) => (id, cinstr i, tfmap cty md)) i) = is_static_alloca i.
++Proof. destruct i as [[id ins] md]. destruct ins; try reflexivity. destruct anns; reflexivity. Qed.
++
++Lemma ccode_filter_static (l : code typ) :
++  filter is_static_alloca (ccode l) = ccode (filter is_static_alloca l).
++Proof. rewrite !ccode_eq. apply filter_map_comm. apply ccode_static. Qed.
++
++Lemma ccode_filter_other (l : code typ) :
++  filter (fun i => negb (is_static_alloca i)) (ccode l) = ccode (filter (fun i => negb (is_static_alloca i)) l).
++Proof.
++  rewrite !ccode_eq. apply filter_map_comm. intros x. rewrite ccode_static. reflexivity.
++Qed.
++
++Lemma cblock_hoist (b : LLVMAst.block typ) : cblock (hoist_block b) = hoist_block (cblock b).
++Proof.
++  rewrite !cblock_eq. unfold hoist_block, hoist_code. cbn [blk_id blk_phis blk_code blk_term blk_comments].
++  rewrite ccode_app, ccode_filter_static. f_equal. f_equal. rewrite <- ccode_filter_other. reflexivity.
++Qed.
++
+diff --git a/theories/CodegenLLVM/LLVM_convert.v b/theories/CodegenLLVM/LLVM_convert.v
+index d5405a9..7d40fc6 100644
+--- a/theories/CodegenLLVM/LLVM_convert.v
++++ b/theories/CodegenLLVM/LLVM_convert.v
+@@ -7,7 +7,7 @@
+     definition per emitted function, each converted pointwise ([conv_def]). *)
+ From Stdlib Require Import ZArith NArith List String.
+ From CertiRocq.LambdaANF Require Import term.
+-From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten LambdaANF_to_LLVM_statement.
++From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten LambdaANF_to_LLVM_statement Hoist.
+ From Vellvm Require Import Syntax Semantics.TopLevel.
+ Import ListNotations.
+ 
+@@ -229,14 +229,22 @@ Proof.
+   intros. rewrite compile_prog_defs, flatten_prog_defs, convert_link_defs, map_map. reflexivity.
+ Qed.
+ 
++Lemma hoist_prog_defs : forall ds : list Ldef,
++  hoist_prog (map (@TLE_Definition _ _) ds) = map (@TLE_Definition _ _) (map hoist_def ds).
++Proof. intros. unfold hoist_prog. rewrite !map_map. reflexivity. Qed.
++
++(** The same for the emitted program, whose entry-block allocas are hoisted. *)
+ Corollary convert_emitted : forall cenv prim_of e,
+   convert_types (CFG.mcfg_of_tle (link runtime_prelude (emitted cenv prim_of e)))
+   = {| m_name := None; m_target := None; m_datalayout := None;
+        m_type_defs := []; m_globals := [];
+        m_declarations := [cdecl gc_decl];
+-       m_definitions := map (fun d => conv_def (flat_def d))
++       m_definitions := map (fun d => conv_def (hoist_def (flat_def d)))
+                             (prog_defs (ord_of cenv) (arity_of cenv) prim_of e) |}.
+-Proof. intros. apply convert_emitted_prog. Qed.
++Proof.
++  intros. unfold emitted. rewrite compile_prog_defs, flatten_prog_defs, hoist_prog_defs, convert_link_defs, !map_map.
++  reflexivity.
++Qed.
+ 
+ Lemma cdecl_gc_decl :
+   cdecl gc_decl = mk_declaration (Name "garbage_collect") (DTYPE_Pointer : dtyp) ([], [[]]) [] [].
+diff --git a/theories/CodegenLLVM/LLVM_sim.v b/theories/CodegenLLVM/LLVM_sim.v
+index 08aea47..5fcfd00 100644
+--- a/theories/CodegenLLVM/LLVM_sim.v
++++ b/theories/CodegenLLVM/LLVM_sim.v
+@@ -28,7 +28,7 @@ From CertiRocq.Common Require Import AstCommon.
+ From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten
+      LambdaANF_to_LLVM_statement LLVM_interp_lemmas LLVM_call_lemmas LLVM_convert
+      LLVM_exp_lemmas LLVM_mem_lemmas LLVM_emit_syntax.
+-From CertiRocq.CodegenLLVM Require Flatten_sem LLVM_instr_lemmas.
++From CertiRocq.CodegenLLVM Require Flatten_sem LLVM_instr_lemmas Hoist.
+ From Vellvm Require Syntax.ScopeTheory.
+ 
+ From Vellvm Require Import
+@@ -1447,7 +1447,7 @@ Section Simulation.
+   (** ** The call knot *)
+ 
+   Definition fun_def (f : var) (xs : list var) (e : term.exp) : definition dtyp (CFG.cfg dtyp) :=
+-    conv_def (flat_def (mk_fun go ga prim_of fs (Anon (Zpos f)) xs e)).
++    conv_def (Hoist.hoist_def (flat_def (mk_fun go ga prim_of fs (Anon (Zpos f)) xs e))).
+ 
+   (** Calling the address of a top-level function runs its body; calling the
+       address of [garbage_collect] runs the collector.
+@@ -1567,4 +1567,104 @@ Section Simulation.
+         (interp_mcfg (interp_mrec ctx (tail_of va B (flatB (cblock (hd_blk blks)) c)))
+                      (st, ((sf, stk), G))).
+ 
++  (* ------------------------------------------------------------------ *)
++  (** ** Entry blocks with their allocas hoisted
++
++      The pipeline moves the static allocas of each function's entry block
++      to the front of the block ([Hoist.hoist_prog]), so they run once, at
++      the start of the activation.  [sim_entry] is [sim_stmt] for the entry
++      block of a function body without its allocas, in a state where the
++      allocas have run: their registers hold reserved blocks of stack memory
++      (the bytes [X]).  The code may write the reserved bytes, so the frame
++      condition exempts them ([keeps_stack_x]). *)
++
++  Definition other_instr (i : instr_id * instr dtyp * list (metadata dtyp)) : bool :=
++    negb (Hoist.is_static_alloca i).
++
++  Definition alloca_size (i : instr_id * instr dtyp * list (metadata dtyp)) : Z :=
++    match i with (_, INSTR_Alloca t _, _) => Z.of_N (sizeof_dtyp t) | _ => 0 end.
++
++  Definition alloca_reg (i : instr_id * instr dtyp * list (metadata dtyp)) : raw_id :=
++    match fst (fst i) with IId r => r | IVoid n => Anon n end.
++
++  (** The block reserved for the alloca [i], read from its register in [sf]. *)
++  Definition rsv_block (sf : stack_frame) (i : instr_id * instr dtyp * list (metadata dtyp)) (p : ptr) : Prop :=
++    RM.find (alloca_reg i) (stack_vars sf) = Some (Ptr p).
++
++  Definition rsv_entry (st : state) (sf : stack_frame) (X : Z -> Prop)
++             (i : instr_id * instr dtyp * list (metadata dtyp)) : Prop :=
++    exists p, rsv_block sf i p /\
++      0 < ptr_to_int p /\ ptr_to_int p + alloca_size i <= 2^64 /\
++      (forall a, ptr_to_int p <= a < ptr_to_int p + alloca_size i -> X a /\
++         exists aid, aid_at st a = Some aid /\ access_allowed (ptr_provenance p) aid = true).
++
++  Definition rsv_disj (sf : stack_frame) (i j : instr_id * instr dtyp * list (metadata dtyp)) : Prop :=
++    forall p q, rsv_block sf i p -> rsv_block sf j q -> forall a,
++      ptr_to_int p <= a < ptr_to_int p + alloca_size i -> ~ (ptr_to_int q <= a < ptr_to_int q + alloca_size j).
++
++  (** The reserved bytes are allocated stack memory, outside the caller's
++      root slots and the frames of the shadow stack. *)
++  Definition rsv_inv (st : state) (fp : ptr) (rs : list ptr) (sf : stack_frame) (X : Z -> Prop)
++             (A : code dtyp) : Prop :=
++    Forall (rsv_entry st sf X) A /\ ForallOrdPairs (rsv_disj sf) A /\
++    (forall a, X a -> alloc_nonheap st a /\ ~ slot_bytes rs a) /\
++    (forall frs, chain st fp frs -> forall f, In f frs -> forall a, frame_bytes f a -> ~ X a).
++
++  Definition keeps_stack_x (st st' : state) (rs : list ptr) (X : Z -> Prop) : Prop :=
++    (forall a, alloc_nonheap st a -> IntMaps.lookup a (mem_of st') <> None) /\
++    (forall a, alloc_nonheap st a -> ~ in_heap st' a) /\
++    (forall a, alloc_nonheap st a -> ~ slot_bytes rs a -> ~ X a ->
++               IntMaps.lookup a (mem_of st') = IntMaps.lookup a (mem_of st)) /\
++    (forall a, alloc_nonheap st a -> aid_at st' a = aid_at st a).
++
++  Lemma keeps_stack_keeps_x st st' rs X : keeps_stack st st' rs -> keeps_stack_x st st' rs X.
++  Proof.
++    intros (K1 & K2 & K3 & K4). split; [exact K1|split; [exact K2|split; [|exact K4]]].
++    intros a Ha Hs _. apply K3; assumption.
++  Qed.
++
++  Definition sim_result_x (st : state) (stk : stack) (fp : ptr) (rs : list ptr)
++             (vs : list term.val) (v : term.val) (X : Z -> Prop)
++             (t : MCFGbot (Res ((block_id * block_id) + dvalue))) : Prop :=
++    ends_in_oom t \/
++    exists st' sf' z,
++      returns t ((st', ((sf', stk), G)), inr (I64 z)) /\
++      stable_repr st' v z /\
++      INV st' fp rs vs /\
++      (exists ks, frames_of st' = push_top ks (frames_of st) /\
++                  Forall (fun k => ~ alloc_nonheap st (ptr_to_int k)) ks) /\
++      keeps_stack_x st st' rs X.
++
++  Lemma sim_result_x_of st stk fp rs vs v X t :
++    sim_result st stk fp rs vs v t -> sim_result_x st stk fp rs vs v X t.
++  Proof.
++    intros [H|(st' & sf' & z & H1 & H2 & H3 & H4 & H5)]; [left; exact H|right].
++    exists st', sf', z. repeat (split; [assumption|]). apply keeps_stack_keeps_x, H5.
++  Qed.
++
++  (** The static allocas of the entry block, and its other instructions. *)
++  Definition hd_allocas (blks : list (LLVMAst.block typ)) : code dtyp :=
++    filter Hoist.is_static_alloca (blk_code (cblock (hd_blk blks))).
++  Definition hd_rest (blks : list (LLVMAst.block typ)) : code dtyp :=
++    filter other_instr (blk_code (cblock (hd_blk blks))).
++
++  Definition sim_entry (rho : eval.env) (e : term.exp) (v : term.val) : Prop :=
++    forall env fresh blks f' (B : list (LLVMAst.block dtyp)) va c st sf stk fp rs vs X,
++      body_ok cenv e ->
++      subterm_or_eq e (Efun fds main) ->
++      unique_bindings e ->
++      Ensembles.Disjoint _ (bound_var e) (occurs_free e) ->
++      env_ok (occurs_free e) env fresh ->
++      tr env 0%N e fresh = (blks, f') ->
++      blocks_in B blks ->
++      INV st fp rs vs ->
++      tinfo_local sf ->
++      env_rel (occurs_free e) rho env sf st ->
++      rsv_inv st fp rs sf X (hd_allocas blks) ->
++      sim_result_x st stk fp rs vs v X
++        (Flatten_sem.run ctx
++           (Flatten_sem.flat_tail va (hd_rest blks) (blk_term (cblock (hd_blk blks))) c
++              (continue va B (blk_id (hd_blk blks))))
++           (st, ((sf, stk), G))).
++
+ End Simulation.
+diff --git a/theories/CodegenLLVM/LLVM_sim_cases_call.v b/theories/CodegenLLVM/LLVM_sim_cases_call.v
+index 1556bf2..e9eff2e 100644
+--- a/theories/CodegenLLVM/LLVM_sim_cases_call.v
++++ b/theories/CodegenLLVM/LLVM_sim_cases_call.v
+@@ -33,7 +33,7 @@ From CertiRocq.Common Require Import AstCommon.
+ From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten
+      LambdaANF_to_LLVM_statement LLVM_interp_lemmas LLVM_call_lemmas LLVM_convert
+      LLVM_exp_lemmas LLVM_mem_lemmas LLVM_emit_syntax LLVM_emit_facts LLVM_instr_lemmas.
+-From CertiRocq.CodegenLLVM Require Flatten_sem LLVM_sim LLVM_sim_cases_read.
++From CertiRocq.CodegenLLVM Require Flatten_sem LLVM_sim LLVM_sim_cases_read LLVM_sim_cases_constr Hoist Hoist_flat Hoist_emit.
+ From Vellvm Require Syntax.ScopeTheory.
+ From Vellvm Require Import Semantics.Operations.Gep Semantics.EOU Utils.IntMaps Implementations.IPtrFinite.
+ 
+@@ -125,6 +125,7 @@ Section CallCases.
+   Hypothesis Hprog : llvm_restricted cenv fds main.
+ 
+   Notation sim_stmt := (LLVM_sim.sim_stmt cenv prim_of fds heap_inv G ctx tinfo main).
++  Notation sim_entry := (LLVM_sim.sim_entry cenv prim_of fds heap_inv G ctx tinfo main).
+ 
+   (* ================================================================ *)
+   (** ** [Efun]: vacuous, nested [Efun] is excluded by [body_ok] *)
+@@ -486,7 +487,7 @@ Section CallCases.
+ 
+   Lemma callee_blocks_in b rest n1 :
+     NoDup (map blk_id (b :: rest)) ->
+-    LLVM_sim.blocks_in (fst (Flatten_sem.flat_blockP (cblock b) 1) ::
++    LLVM_sim.blocks_in (Hoist.hoist_block (fst (Flatten_sem.flat_blockP (cblock b) 1)) ::
+                         fst (Flatten_sem.flat_blocksP (map cblock rest) n1)) (b :: rest).
+   Proof.
+     intros Hnd b' Hb'. cbn [tl] in Hb'.
+@@ -494,16 +495,17 @@ Section CallCases.
+     exists c. unfold LLVM_sim.flatB.
+     rewrite <- (cblock_id b'), <- (Flatten_sem.flat_blockP_id (cblock b') c).
+     apply find_ocfg_map; [|right; exact Hc].
+-    cbn [map]. rewrite Flatten_sem.flat_blockP_id, Flatten_sem.flat_blocksP_ids, map_map, cblock_id.
++    cbn [map]. change (blk_id (Hoist.hoist_block ?x)) with (blk_id x).
++    rewrite Flatten_sem.flat_blockP_id, Flatten_sem.flat_blocksP_ids, map_map, cblock_id.
+     rewrite (map_ext _ _ cblock_id). exact Hnd.
+   Qed.
+ 
+-  (** The callee [f]'s definition: entry block, arguments, and the other
+-      blocks for [blocks_in]. *)
++  (** The callee [f]'s definition: entry block (its allocas hoisted),
++      arguments, and the other blocks for [blocks_in]. *)
+   Lemma fun_def_shape f xs e bl fN :
+     tr base_env 0%N e 1%positive = (bl, fN) ->
+     let df := fun_def f xs e in
+-    let b0 := LLVM_sim.flatB (cblock (LLVM_sim.hd_blk bl)) 1 in
++    let b0 := Hoist.hoist_block (LLVM_sim.flatB (cblock (LLVM_sim.hd_blk bl)) 1) in
+     init (df_instrs df) = blk_id b0 /\
+     RM.find (blk_id b0) (ocfg_map (blks (df_instrs df))) = Some b0 /\
+     blk_phis b0 = [] /\
+@@ -515,14 +517,22 @@ Section CallCases.
+     destruct (translate_cfg_entry go ga prim_of fs base_env 0%N e 1%positive _ fN Htr)
+       as (b' & rest' & q & E & Hph & _). injection E as <- <-.
+     destruct (translate_cfg_labels go ga prim_of fs base_env 0%N e 1%positive _ fN Htr) as [_ Hnd].
+-    pose proof (Flatten_sem.conv_def_flat_def (mk_fun go ga prim_of fs (Anon (Zpos f)) xs e)) as Hcd.
+-    cbv zeta in Hcd. rewrite Hdi in Hcd. cbn [fst snd] in Hcd.
+-    unfold df, LLVM_sim.fun_def. rewrite Hcd. cbn [df_instrs df_args init blks LLVM_sim.hd_blk].
++    set (m := mk_fun go ga prim_of fs (Anon (Zpos f)) xs e) in *.
++    pose proof (Flatten_sem.conv_def_flat_def (Hoist.hoist_def m)) as Hcd.
++    assert (Hhd : df_instrs (Hoist.hoist_def m) = (Hoist.hoist_block b, rest))
++      by (unfold Hoist.hoist_def; rewrite Hdi; reflexivity).
++    assert (Hha : df_args (Hoist.hoist_def m) = df_args m)
++      by (unfold Hoist.hoist_def; destruct (df_instrs m); reflexivity).
++    cbv zeta in Hcd. rewrite Hhd in Hcd. cbn [fst snd] in Hcd.
++    rewrite Hoist_flat.cblock_hoist, Hoist_flat.flat_blockP_hoist in Hcd. cbn [fst snd] in Hcd.
++    unfold df, LLVM_sim.fun_def. fold m. rewrite <- Hoist_flat.flat_def_hoist, Hcd. cbn [df_instrs df_args init blks LLVM_sim.hd_blk].
+     unfold b0, LLVM_sim.flatB. cbn [LLVM_sim.hd_blk].
+-    split; [rewrite Flatten_sem.flat_blockP_id, cblock_id; reflexivity|].
++    split; [change (blk_id (Hoist.hoist_block ?x)) with (blk_id x);
++            rewrite Flatten_sem.flat_blockP_id, cblock_id; reflexivity|].
+     split; [apply find_ocfg_map_cons|].
+-    split; [rewrite Flatten_sem.flat_blockP_phis; apply cblock_phis_nil, Hph|].
+-    split; [exact Hargs|]. apply callee_blocks_in, Hnd.
++    split; [change (blk_phis (Hoist.hoist_block ?x)) with (blk_phis x);
++            rewrite Flatten_sem.flat_blockP_phis; apply cblock_phis_nil, Hph|].
++    split; [rewrite Hha; exact Hargs|]. apply callee_blocks_in, Hnd.
+   Qed.
+ 
+   (* ================================================================ *)
+@@ -550,12 +560,435 @@ Section CallCases.
+     intros (_ & (_ & _ & alloc & limit & Ha & Hl & _ & Hle & _) & _). exists alloc, limit. auto with zarith.
+   Qed.
+ 
++  (* ================================================================ *)
++  (** ** Stepping through flattened straight-line code *)
++
++  (** A run of (unflattened) code, one transferable instruction at a time. *)
++  Inductive orig_runs (va : option ptr) (stk : stack) (g : global_env) :
++    code dtyp -> state -> stack_frame -> state -> stack_frame -> Prop :=
++  | OR_nil st sf : orig_runs va stk g [] st sf st sf
++  | OR_cons i l st sf st1 sf1 st2 sf2 :
++      Flatten_sem.instr_ok i -> Flatten_sem.instr_evals st sf stk g i ->
++      runs ctx (denote_instr i va) (st, ((sf, stk), g)) (st1, ((sf1, stk), g)) tt ->
++      orig_runs va stk g l st1 sf1 st2 sf2 -> orig_runs va stk g (i :: l) st sf st2 sf2.
++
++  Lemma orig_runs_app va stk g l1 l2 st sf st1 sf1 st2 sf2 :
++    orig_runs va stk g l1 st sf st1 sf1 -> orig_runs va stk g l2 st1 sf1 st2 sf2 ->
++    orig_runs va stk g (l1 ++ l2)%list st sf st2 sf2.
++  Proof. induction 1; intros Hl2; [exact Hl2|]. econstructor; eauto. Qed.
++
++  Lemma orig_runs_one va stk g i st sf st1 sf1 :
++    Flatten_sem.instr_ok i -> Flatten_sem.instr_evals st sf stk g i ->
++    runs ctx (denote_instr i va) (st, ((sf, stk), g)) (st1, ((sf1, stk), g)) tt ->
++    orig_runs va stk g [i] st sf st1 sf1.
++  Proof. intros. econstructor; eauto. constructor. Qed.
++
++  Lemma flat_tail_orig {R} va stk g l st sf st' sf' :
++    orig_runs va stk g l st sf st' sf' ->
++    forall lo c sfF l2 tmt (K : block_id + dvalue -> CFGtop R),
++      (lo <= c)%positive -> Flatten_sem.agree_except lo c sf sfF ->
++      exists c' sfF', (c <= c')%positive /\ Flatten_sem.agree_except lo c' sf' sfF' /\
++        Flatten_sem.run ctx (Flatten_sem.flat_tail va (l ++ l2)%list tmt c K) (st, ((sfF, stk), g))
++        ≈ Flatten_sem.run ctx (Flatten_sem.flat_tail va l2 tmt c' K) (st', ((sfF', stk), g)).
++  Proof.
++    induction 1 as [st sf|i l st sf st1 sf1 st2 sf2 Hok Hev Hrun H IH];
++      intros lo c sfF l2 tmt K Hlo Hag.
++    - exists c, sfF. split; [apply Pos.le_refl|]. split; [exact Hag|reflexivity].
++    - destruct (Flatten_sem.flat_tail_instr ctx va lo c i (l ++ l2)%list tmt K st sf sfF stk g st1 sf1 stk g
++                  Hok Hev Hlo Hag Hrun) as (Hc & sf1F & Hag1 & E).
++      destruct (IH lo (snd (Flatten_sem.flat_instrP i c)) sf1F l2 tmt K ltac:(lia) Hag1) as (c' & sfF' & Hc' & Hag' & E').
++      exists c', sfF'. split; [lia|]. split; [exact Hag'|].
++      cbn [app]. rewrite E. exact E'.
++  Qed.
++
++  Lemma flat_tail_orig_oom {R} va stk g l st sf st' sf' i lo c sfF l2 tmt (K : block_id + dvalue -> CFGtop R) :
++    orig_runs va stk g l st sf st' sf' ->
++    Flatten_sem.instr_ok i -> Flatten_sem.instr_evals st' sf' stk g i ->
++    oom ctx (denote_instr i va) (st', ((sf', stk), g)) ->
++    (lo <= c)%positive -> Flatten_sem.agree_except lo c sf sfF ->
++    ends_in_oom (Flatten_sem.run ctx (Flatten_sem.flat_tail va (l ++ i :: l2)%list tmt c K) (st, ((sfF, stk), g))).
++  Proof.
++    intros H Hok Hev Hoom Hlo Hag.
++    destruct (flat_tail_orig va stk g l st sf st' sf' H lo c sfF (i :: l2) tmt K Hlo Hag) as (c' & sfF' & Hc & Hag' & E).
++    rewrite E. eapply (Flatten_sem.flat_tail_instr_oom ctx va lo c'); eauto. lia.
++  Qed.
++
++  Lemma alloc_post_end st st1 sz p : (0 < sz)%N -> alloc_post st st1 sz p -> ptr_to_int p + Z.of_N sz <= 2^64.
++  Proof.
++    intros Hsz (_ & (ptrs & C & L & _) & _).
++    destruct (nth_error ptrs (N.to_nat sz - 1)) as [q|] eqn:E;
++      [|apply nth_error_None in E; lia].
++    destruct (C _ _ E) as [Hi _]. pose proof (ptr_to_int_range q). lia.
++  Qed.
++
++  (* ================================================================ *)
++  (** ** Bookkeeping of memory steps *)
++
++  Definition allocd (st : state) (a : Z) : Prop := IntMaps.lookup a (mem_of st) <> None.
++
++  Lemma allocd_aid st a : allocd st a <-> aid_at st a <> None.
++  Proof. unfold allocd, aid_at. destruct (IntMaps.lookup a (mem_of st)); cbn; split; congruence. Qed.
++
++  (** The allocated bytes of [st] are unchanged in [st']. *)
++  Definition pres (st st' : state) : Prop :=
++    heap_of st' = heap_of st /\
++    (forall a, allocd st a -> IntMaps.lookup a (mem_of st') = IntMaps.lookup a (mem_of st)).
++
++  (** Allocated bytes of [st] stay allocated with the same allocation id. *)
++  Definition aidp (st st' : state) : Prop := forall a, allocd st a -> aid_at st' a = aid_at st a.
++
++  Lemma pres_refl st : pres st st.
++  Proof. split; auto. Qed.
++
++  Lemma pres_allocd st st' a : pres st st' -> allocd st a -> allocd st' a.
++  Proof. intros (_ & H) Ha. unfold allocd. rewrite H; assumption. Qed.
++
++  Lemma aidp_allocd st st' a : aidp st st' -> allocd st a -> allocd st' a.
++  Proof. intros H Ha. apply allocd_aid. rewrite H by exact Ha. apply allocd_aid, Ha. Qed.
++
++  Lemma aidp_trans st1 st2 st3 : aidp st1 st2 -> aidp st2 st3 -> aidp st1 st3.
++  Proof. intros H1 H2 a Ha. rewrite H2 by (eapply aidp_allocd; eauto). apply H1, Ha. Qed.
++
++  Lemma aidp_all st st' : (forall a, aid_at st' a = aid_at st a) -> aidp st st'.
++  Proof. intros H a _. apply H. Qed.
++
++  Lemma aidp_pres st st' : pres st st' -> aidp st st'.
++  Proof. intros (_ & H) a Ha. unfold aid_at. rewrite H by exact Ha. reflexivity. Qed.
++
++  Lemma pres_alloc st0 st st1 sz p :
++    pres st0 st -> alloc_post st st1 sz p -> pres st0 st1.
++  Proof.
++    intros (E & H) Hap. pose proof Hap as (E1 & _). split; [congruence|].
++    intros a Ha. rewrite (alloc_post_allocated _ _ _ _ _ Hap); [apply H, Ha|].
++    eapply pres_allocd; [split; eauto|exact Ha].
++  Qed.
++
++  Lemma pres_write st0 st st1 q :
++    pres st0 st -> write_post st st1 q ->
++    (forall a, ptr_to_int q <= a < ptr_to_int q + 8 -> ~ allocd st0 a) -> pres st0 st1.
++  Proof.
++    intros (E & H) (E1 & _ & _ & Hout & _) Hq. split; [congruence|].
++    intros a Ha. rewrite Hout; [apply H, Ha|]. intros Hr. apply (Hq a Hr Ha).
++  Qed.
++
++  Lemma pres_writes st0 st st1 qs :
++    pres st0 st -> writes_post st st1 qs ->
++    (forall a, Exists (fun q => ptr_to_int q <= a < ptr_to_int q + 8) qs -> ~ allocd st0 a) -> pres st0 st1.
++  Proof.
++    intros (E & H) (E1 & _ & _ & Hout & _) Hq. split; [congruence|].
++    intros a Ha. rewrite Hout; [apply H, Ha|].
++    apply Forall_forall. intros q Hin Hr. apply (Hq a); [apply Exists_exists; eauto|exact Ha].
++  Qed.
++
++  Lemma slots_ok_intro (P : ptr -> Z -> Prop) p ws : forall i0,
++    (forall k w, nth_error ws k = Some w -> exists q, ptr_off p (8 * Z.of_nat (i0 + k)) q /\ P q w) ->
++    slots_ok P p i0 ws.
++  Proof.
++    induction ws as [|w ws IH]; intros i0 H; [exact I|]. split.
++    - destruct (H 0%nat w eq_refl) as (q & Hq & Pq). exists q. rewrite Nat.add_0_r in Hq. auto.
++    - apply IH. intros k w' Hk. destruct (H (S k) w' Hk) as (q & Hq & Pq). exists q.
++      rewrite Nat.add_succ_r in Hq. cbn [Nat.add] in Hq |- *. replace (S i0 + k)%nat with (S (i0 + k)) by lia. auto.
++  Qed.
++
++  Lemma slot_ptrs_nth p i0 qs : slot_ptrs p i0 qs ->
++    forall k q, nth_error qs k = Some q -> ptr_off p (8 * Z.of_nat (i0 + k)) q.
++  Proof.
++    revert i0. induction qs as [|q0 qs IH]; intros i0 H k q Hk; [destruct k; discriminate|].
++    destruct H as [H0 H]. destruct k as [|k]; cbn in Hk.
++    - injection Hk as <-. rewrite Nat.add_0_r. exact H0.
++    - rewrite Nat.add_succ_r. apply (IH (S i0) H k q Hk).
++  Qed.
++
++  Lemma alloc_post_allocd st st1 sz p a :
++    alloc_post st st1 sz p -> ptr_to_int p <= a < ptr_to_int p + Z.of_N sz ->
++    exists aid, aid_at st1 a = Some aid /\ access_allowed (ptr_provenance p) aid = true.
++  Proof.
++    intros Hap Ha. pose proof (alloc_post_end st st1 sz p ltac:(lia) Hap) as Hend.
++    destruct (@int_to_ptr_total a (ptr_provenance p)) as (q & _ & Eq & Pq); [pose proof (ptr_to_int_range p); lia|].
++    destruct Hap as (_ & _ & _ & _ & Hw). destruct (Hw q Pq ltac:(lia)) as (aid & Haid & Hacc).
++    exists aid. rewrite Eq in Haid. rewrite Pq in Hacc. auto.
++  Qed.
++
++  Lemma alloc_post_fresh st st1 sz p a : alloc_post st st1 sz p -> ptr_to_int p <= a -> ~ allocd st a.
++  Proof. intros (_ & _ & Hf & _) Ha H. apply H, Hf, Ha. Qed.
++
++  Lemma alloc_post_frames st st1 sz p :
++    alloc_post st st1 sz p ->
++    exists ks, frames_of st1 = push_top ks (frames_of st) /\ Forall (fun k => ~ allocd st (ptr_to_int k)) ks.
++  Proof.
++    intros Hap. pose proof Hap as (_ & (ptrs & C & _ & Ef) & _). exists ptrs. split; [exact Ef|].
++    apply Forall_forall. intros k Hk. destruct (In_consec _ _ _ C Hk) as (i & _ & Ei & _).
++    eapply alloc_post_fresh; [exact Hap|]. lia.
++  Qed.
++
++  Lemma noflat_ss s k : Flatten_sem.is_flat (ssname s k) = false.
++  Proof. apply Flatten_sem.is_flat_ssname. Qed.
++
++  (* ================================================================ *)
++  (** ** The hoisted allocas of an entry block *)
++
++  Definition alloca_ok (i : instr_id * instr dtyp * list (metadata dtyp)) : Prop :=
++    exists r t, i = (IId r, INSTR_Alloca t [], []) /\ dtyp_eqb t DTYPE_Void = false /\
++      Flatten_sem.is_flat r = false.
++
++  Definition fresh_bytes (st st' : state) (a : Z) : Prop := ~ allocd st a /\ allocd st' a.
++
++  Lemma rsv_entry_mono st sf (X X' : Z -> Prop) i :
++    (forall a, X a -> X' a) -> LLVM_sim.rsv_entry st sf X i -> LLVM_sim.rsv_entry st sf X' i.
++  Proof.
++    intros H (p & Hb & H0 & H1 & H2). exists p. split; [exact Hb|]. split; [exact H0|]. split; [exact H1|].
++    intros a Ha. destruct (H2 a Ha) as [Hx Ha']. split; [apply H, Hx|exact Ha'].
++  Qed.
++
++  Lemma rsv_entry_state st st' sf X i :
++    (forall a, X a -> aid_at st' a = aid_at st a) -> LLVM_sim.rsv_entry st sf X i -> LLVM_sim.rsv_entry st' sf X i.
++  Proof.
++    intros H (p & Hb & H0 & H1 & H2). exists p. split; [exact Hb|]. split; [exact H0|]. split; [exact H1|].
++    intros a Ha. destruct (H2 a Ha) as [Hx Ha']. split; [exact Hx|]. rewrite H by exact Hx. exact Ha'.
++  Qed.
++
++  Lemma rsv_frame_same st sf sf' X i :
++    RM.find (LLVM_sim.alloca_reg i) (stack_vars sf') = RM.find (LLVM_sim.alloca_reg i) (stack_vars sf) ->
++    LLVM_sim.rsv_entry st sf X i -> LLVM_sim.rsv_entry st sf' X i.
++  Proof.
++    intros E (p & Hb & H). exists p. split; [unfold LLVM_sim.rsv_block in *; rewrite E; exact Hb|exact H].
++  Qed.
++
++  (** Running the hoisted allocas: each binds its register to a fresh block. *)
++  Lemma run_allocas va stk (A : code dtyp) a0 :
++    Forall alloca_ok A -> NoDup (map LLVM_sim.alloca_reg A) ->
++    forall st sf, allocd st a0 -> 0 <= a0 ->
++      (exists l1 i l2 st1 sf1, A = (l1 ++ i :: l2)%list /\ orig_runs va stk G l1 st sf st1 sf1 /\
++         Flatten_sem.instr_ok i /\ Flatten_sem.instr_evals st1 sf1 stk G i /\
++         oom ctx (denote_instr i va) (st1, ((sf1, stk), G))) \/
++      exists st' sf', orig_runs va stk G A st sf st' sf' /\
++        LLVM_sim.mstep st st' (fun _ => False) /\
++        (forall r, ~ In r (map LLVM_sim.alloca_reg A) -> RM.find r (stack_vars sf') = RM.find r (stack_vars sf)) /\
++        Forall (LLVM_sim.rsv_entry st' sf' (fresh_bytes st st')) A /\
++        ForallOrdPairs (LLVM_sim.rsv_disj sf') A.
++  Proof.
++    intros HA Hnd. induction A as [|i A IH]; intros st sf Ha0 Ha00.
++    { right. exists st, sf. split; [constructor|]. split; [apply LLVM_sim.mstep_refl|].
++      split; [reflexivity|]. split; constructor. }
++    inversion HA as [|? ? Hi HA']; subst. inversion Hnd as [|? ? Hni Hnd']; subst.
++    destruct Hi as (r & t & -> & Ht & Hnf).
++    assert (Hok : Flatten_sem.instr_ok (IId r, INSTR_Alloca t [], [])) by (split; [exact Hnf|intros ? []]).
++    assert (Hev : forall st0 sf0, Flatten_sem.instr_evals st0 sf0 stk G (IId r, INSTR_Alloca t [], [])) by (intros; exact I).
++    destruct (instr_alloca_cases ctx va r t st sf stk G Ht) as [Hoom|(st1 & p & Hrun & Hap)].
++    { left. exists [], (IId r, INSTR_Alloca t [], []), A, st, sf. split; [reflexivity|].
++      split; [constructor|]. split; [exact Hok|]. split; [apply Hev|exact Hoom]. }
++    set (sf1 := alloca_locals sf r p).
++    assert (Ha01 : allocd st1 a0) by (eapply pres_allocd; [eapply pres_alloc; [apply pres_refl|exact Hap]|exact Ha0]).
++    destruct (IH HA' Hnd' st1 sf1 Ha01 Ha00) as [(l1 & i & l2 & st2 & sf2 & E & Hor & Hok2 & Hev2 & Hoom)|
++                                                 (st' & sf' & Hor & Hms & Hfind & Hrsv & Hdisj)].
++    { left. exists ((IId r, INSTR_Alloca t [], []) :: l1)%list, i, l2, st2, sf2. split; [rewrite E; reflexivity|].
++      split; [econstructor; [exact Hok|apply Hev|exact Hrun|exact Hor]|]. auto. }
++    right. exists st', sf'.
++    pose proof (LLVM_sim_cases_constr.alloca_mstep _ _ _ _ Hap) as Hms1.
++    assert (Hms' : LLVM_sim.mstep st st' (fun _ => False)) by (eapply LLVM_sim.mstep_trans; [exact Hms1|exact Hms|auto]).
++    destruct (LLVM_sim_cases_constr.alloc_post_access _ _ _ _ Hap) as [Hend Hacc].
++    assert (Hp0 : a0 < ptr_to_int p).
++    { destruct (Z_lt_le_dec a0 (ptr_to_int p)) as [H|H]; [exact H|]. exfalso. exact (alloc_post_fresh _ _ _ _ _ Hap H Ha0). }
++    assert (Haid1' : forall a, allocd st1 a -> aid_at st' a = aid_at st1 a).
++    { intros a Ha. destruct Hms as (_ & _ & A' & _). apply A', Ha. }
++    assert (Hblk : forall a, ptr_to_int p <= a < ptr_to_int p + Z.of_N (sizeof_dtyp t) ->
++                    fresh_bytes st st' a /\ exists aid, aid_at st' a = Some aid /\ access_allowed (ptr_provenance p) aid = true).
++    { intros a Ha. destruct (Hacc a Ha) as (aid & Haid & Hac).
++      assert (Hal1 : allocd st1 a) by (apply allocd_aid; rewrite Haid; discriminate).
++      split; [split|].
++      - eapply alloc_post_fresh; [exact Hap|lia].
++      - apply allocd_aid. rewrite Haid1' by exact Hal1. rewrite Haid. discriminate.
++      - exists aid. split; [rewrite Haid1' by exact Hal1; exact Haid|exact Hac]. }
++    assert (Hfp : RM.find r (stack_vars sf') = Some (Ptr p)).
++    { rewrite Hfind by exact Hni. unfold sf1, alloca_locals. rewrite stack_vars_upd. apply rfind_add_eq. }
++    split; [econstructor; [exact Hok|apply Hev|exact Hrun|exact Hor]|].
++    split; [exact Hms'|].
++    split.
++    { intros r' Hr'. rewrite Hfind by (intros H; apply Hr'; right; exact H).
++      unfold sf1, alloca_locals. rewrite stack_vars_upd. apply rfind_add_neq. intros E. apply Hr'. left. exact E. }
++    split.
++    - constructor.
++      + exists p. split; [exact Hfp|]. split; [lia|]. cbn [LLVM_sim.alloca_size]. split; [exact Hend|exact Hblk].
++      + eapply Forall_impl; [|exact Hrsv]. intros j Hj. eapply rsv_entry_mono; [|exact Hj].
++        intros a (Hn & Hal). split; [|exact Hal]. intros Ha. apply Hn. eapply pres_allocd; [|exact Ha].
++        eapply pres_alloc; [apply pres_refl|exact Hap].
++    - constructor; [|exact Hdisj].
++      apply Forall_forall. intros j Hj p' q Hp' Hq a Ha Hb.
++      unfold LLVM_sim.rsv_block in Hp'. cbn [LLVM_sim.alloca_reg fst] in Hp'. rewrite Hfp in Hp'.
++      injection Hp' as <-. cbn [LLVM_sim.alloca_size] in Ha.
++      rewrite Forall_forall in Hrsv. destruct (Hrsv j Hj) as (q' & Hq' & _ & _ & Hqb).
++      unfold LLVM_sim.rsv_block in Hq, Hq'. rewrite Hq in Hq'. injection Hq' as <-.
++      destruct (Hqb a Hb) as ((Hn & _) & _). apply Hn.
++      destruct (Hacc a Ha) as (aid & Haid & _). apply allocd_aid. rewrite Haid. discriminate.
++  Qed.
++
++  (** Keeping the stack across the allocas and an activation that may write
++      the fresh blocks. *)
++  Lemma keeps_stack_rsv st st1 st2 rs X :
++    LLVM_sim.mstep st st1 (fun _ => False) -> LLVM_sim.keeps_stack_x st1 st2 rs X ->
++    (forall a, X a -> ~ allocd st a) -> keeps_stack st st2 rs.
++  Proof.
++    intros Hm (B1 & B2 & B3 & B4) HX.
++    assert (Hn : forall a, alloc_nonheap st a -> alloc_nonheap st1 a)
++      by (intros a; apply LLVM_sim.alloc_nonheap_mstep with (W := fun _ => False); exact Hm).
++    pose proof Hm as (Eh & M & Aid & _).
++    split; [|split; [|split]].
++    - intros a Ha. apply B1, Hn, Ha.
++    - intros a Ha. apply B2, Hn, Ha.
++    - intros a Ha Hs. rewrite B3; [apply M; [auto|apply Ha]|apply Hn, Ha|exact Hs|].
++      intros Hx. apply (HX a Hx), Ha.
++    - intros a Ha. rewrite B4 by (apply Hn, Ha). apply Aid, Ha.
++  Qed.
++
++  (** The run of a function body from its hoisted entry block: the allocas
++      reserve fresh blocks, then [sim_entry] applies. *)
++  Lemma entry_sim rho e v va B st sf stk fp rs vs bl fN :
++    LLVM_sim.sim_entry cenv prim_of fds heap_inv G ctx tinfo main rho e v ->
++    body_ok cenv e -> subterm_or_eq e (Efun fds main) -> unique_bindings e ->
++    Ensembles.Disjoint _ (bound_var e) (occurs_free e) ->
++    tr base_env 0%N e 1%positive = (bl, fN) ->
++    LLVM_sim.blocks_in B bl ->
++    INV st fp rs vs -> LLVM_sim.tinfo_local tinfo sf ->
++    env_rel (occurs_free e) rho base_env sf st ->
++    sim_result st stk fp rs vs v
++      (interp_mcfg (interp_mrec ctx (LLVM_sim.tail_of va B (Hoist.hoist_block (LLVM_sim.flatB (cblock (LLVM_sim.hd_blk bl)) 1))))
++                   (st, ((sf, stk), G))).
++  Proof.
++    intros IH Hbok Hsub Hub Hdis Htr Hbin HI Htl Henv.
++    set (hd := cblock (LLVM_sim.hd_blk bl)).
++    set (A := LLVM_sim.hd_allocas bl). set (R := LLVM_sim.hd_rest bl).
++    set (K := LLVM_sim.continue va B (blk_id (LLVM_sim.hd_blk bl))).
++    (* the hoisted block runs its allocas, then the rest *)
++    assert (E1 : interp_mcfg (interp_mrec ctx (LLVM_sim.tail_of va B (Hoist.hoist_block (LLVM_sim.flatB hd 1)))) (st, ((sf, stk), G))
++                 ≈ Flatten_sem.run ctx (Flatten_sem.flat_tail va (A ++ R)%list (blk_term hd) 1 K) (st, ((sf, stk), G))).
++    { pose proof (Flatten_sem.flat_block_tail ctx va (Hoist.hoist_block hd) 1 K (st, ((sf, stk), G))) as H.
++      rewrite Hoist_flat.flat_blockP_hoist in H. cbn [fst] in H.
++      unfold LLVM_sim.tail_of. change (blk_id (Hoist.hoist_block ?x)) with (blk_id x).
++      unfold LLVM_sim.flatB. rewrite Flatten_sem.flat_blockP_id.
++      assert (Ek : LLVM_sim.continue va B (blk_id hd) = K) by (unfold K, hd; rewrite cblock_id; reflexivity).
++      rewrite Ek. exact H. }
++    (* the shape of the allocas *)
++    pose proof (Hoist_emit.tr_allocas_ok go ga prim_of fs e base_env 0%N 1%positive bl fN Htr) as [Hsh Hnd].
++    assert (EA : A = ccode (filter Hoist.is_static_alloca (Hoist_emit.hd_code bl))).
++    { unfold A, LLVM_sim.hd_allocas. rewrite cblock_eq. cbn [blk_code]. rewrite Hoist_flat.ccode_filter_static.
++      destruct bl; reflexivity. }
++    assert (HAok : Forall alloca_ok A).
++    { rewrite EA, ccode_eq. apply Forall_map. eapply Forall_impl; [|exact Hsh].
++      intros i (k & j & t & -> & _ & Ht). exists (ssname k j), (cty t). cbn. split; [reflexivity|].
++      split; [destruct Ht as [(_ & n & ->)|(_ & ->)]; rewrite ?cty_val_array, ?cty_frame; reflexivity|exact (noflat_ss k j)]. }
++    assert (HAnd : NoDup (map LLVM_sim.alloca_reg A)).
++    { rewrite EA, ccode_eq, map_map.
++      revert Hnd Hsh. generalize (filter Hoist.is_static_alloca (Hoist_emit.hd_code bl)) as l.
++      induction l as [|i l IHl]; intros Hnd Hsh; [constructor|].
++      inversion Hnd as [|? ? Hn Hnd']; subst. inversion Hsh as [|? ? Hi Hsh']; subst.
++      cbn [map]. constructor; [|apply IHl; assumption].
++      destruct Hi as (k & j & t & -> & _). cbn. intros Hin. apply Hn. apply in_map_iff in Hin.
++      destruct Hin as (i' & Ei & Hi'). rewrite Forall_forall in Hsh'. destruct (Hsh' i' Hi') as (k' & j' & t' & -> & _).
++      cbn in Ei. apply in_map_iff. exists (IId (ssname k' j'), INSTR_Alloca t' [], []).
++      split; [cbn; rewrite Ei; reflexivity|exact Hi']. }
++    (* an allocated address *)
++    pose proof HI as (_ & Hok0 & Hmem & _ & (a_fp & Hafp & _) & _ & Hsk & _).
++    assert (Ha0 : allocd st (ptr_to_int a_fp)).
++    { apply (proj1 Hmem). eapply (LLVM_sim.field_addr_in_heap tinfo Htinfo_range st off_fp); [exact Hok0|simpl; auto 6|].
++      unfold field_addr. rewrite (LLVM_sim.ptr_off_int _ _ _ Hafp). lia. }
++    pose proof (ptr_to_int_range a_fp) as Har.
++    destruct (run_allocas va stk A (ptr_to_int a_fp) HAok HAnd st sf Ha0 ltac:(lia))
++      as [(l1 & i & l2 & st1 & sf1 & EA' & Hor & Hiok & Hiev & Hoom)|(st1 & sf1 & Hor & Hms & Hfind & Hrsv & Hdisj)].
++    { left. rewrite E1, EA', <- app_assoc. cbn [app].
++      eapply (flat_tail_orig_oom va stk G l1 st sf st1 sf1 i 1%positive 1%positive sf); eauto;
++        [apply Pos.le_refl|apply Flatten_sem.agree_except_refl]. }
++    destruct (flat_tail_orig va stk G A st sf st1 sf1 Hor 1%positive 1%positive sf R (blk_term hd) K
++                (Pos.le_refl _) (Flatten_sem.agree_except_refl _ _ _)) as (c1 & sfF & Hc1 & Hag & E2).
++    assert (Hnf1 : Flatten_sem.agree_noflat sf1 sfF) by (eapply Flatten_sem.agree_except_noflat'; exact Hag).
++    (* the state after the allocas *)
++    pose proof Hms as (Eh1 & M1 & Aid1 & _).
++    assert (Hn1 : forall a, alloc_nonheap st a -> alloc_nonheap st1 a)
++      by (intros a; apply LLVM_sim.alloc_nonheap_mstep with (W := fun _ => False); exact Hms).
++    pose proof HI as (_ & (_ & _ & alloc & limit & Hal & Hli & Halig & Hle & _) & _).
++    assert (Hal1 : field st1 tinfo off_alloc alloc).
++    { apply (field_transfer st st1 off_alloc alloc Hok0); [simpl; auto| |exact Hal].
++      intros a Ha. apply M1; [auto|apply (proj1 Hmem), Ha]. }
++    assert (HI1 : INV st1 fp rs vs).
++    { eapply (LLVM_sim.INV_mstep cenv fds heap_inv G tinfo Hmut Htinfo_range st st1 (fun _ => False));
++        eauto; try (intros; contradiction); lia. }
++    assert (Hregs : forall y, ~ In (base_env y) (map LLVM_sim.alloca_reg A)).
++    { intros y Hin. rewrite EA, ccode_eq in Hin. rewrite map_map in Hin. apply in_map_iff in Hin.
++      destruct Hin as (i & Ei & Hi). rewrite Forall_forall in Hsh. destruct (Hsh i Hi) as (k & j & t & -> & _).
++      cbn in Ei. unfold base_env in Ei. exact (ssname_not_pos _ _ _ Ei). }
++    assert (Hfind' : forall r, Flatten_sem.is_flat r = false -> ~ In r (map LLVM_sim.alloca_reg A) ->
++                       RM.find r (stack_vars sfF) = RM.find r (stack_vars sf)).
++    { intros r Hr Hn. rewrite (Hnf1 r Hr). apply Hfind, Hn. }
++    assert (Htl1 : LLVM_sim.tinfo_local tinfo sfF).
++    { unfold LLVM_sim.tinfo_local. rewrite Hfind'; [exact Htl|reflexivity|].
++      intros Hin. rewrite EA, ccode_eq, map_map in Hin. apply in_map_iff in Hin.
++      destruct Hin as (i & Ei & Hi). rewrite Forall_forall in Hsh. destruct (Hsh i Hi) as (k & j & t & -> & _).
++      cbn in Ei. unfold ssname in Ei. discriminate. }
++    assert (Henv1 : env_rel (occurs_free e) rho base_env sfF st1).
++    { intros y Hy. destruct (Henv y Hy) as (w & Hw & Hc). exists w. split; [exact Hw|].
++      destruct (is_fun fs y); [exact Hc|]. destruct Hc as (z & Hz & Hs). exists z. split.
++      - rewrite Hfind'; [exact Hz|apply Flatten_sem.is_flat_pos|apply Hregs].
++      - eapply LLVM_sim.stable_repr_mono; [exact Hs| |exact Eh1|].
++        + intros a Ha _. apply M1; [auto|apply (proj1 Hmem), Ha].
++        + intros a (al & li & Hal' & Hli' & Hr). exists al, li.
++          split; [|split; [|exact Hr]].
++          * assert (Hx : field st1 tinfo off_alloc alloc) by exact Hal1.
++            rewrite (LLVM_sim.field_det tinfo st1 off_alloc al alloc Hal' Hx). exact Hal.
++          * assert (Hx : field st1 tinfo off_limit limit).
++            { apply (field_transfer st st1 off_limit limit Hok0); [simpl; auto| |exact Hli].
++              intros b Hb. apply M1; [auto|apply (proj1 Hmem), Hb]. }
++            rewrite (LLVM_sim.field_det tinfo st1 off_limit li limit Hli' Hx). exact Hli. }
++    assert (Hok1 : LLVM_sim.env_ok (occurs_free e) base_env 1%positive)
++      by (intros y; split; intros _; [left|]; reflexivity).
++    set (X := fresh_bytes st st1).
++    assert (HX : forall a, X a -> ~ allocd st a) by (intros a [H _]; exact H).
++    assert (HAreg : forall i, In i A -> RM.find (LLVM_sim.alloca_reg i) (stack_vars sfF) =
++                                        RM.find (LLVM_sim.alloca_reg i) (stack_vars sf1)).
++    { intros i Hi. rewrite Forall_forall in HAok. destruct (HAok i Hi) as (r & t & -> & _ & Hnf).
++      apply Hnf1, Hnf. }
++    assert (Hrsv1 : LLVM_sim.rsv_inv st1 fp rs sfF X A).
++    { split; [|split; [|split]].
++      - apply Forall_forall. intros i Hi. rewrite Forall_forall in Hrsv.
++        eapply rsv_frame_same; [apply HAreg, Hi|apply Hrsv, Hi].
++      - assert (Hgen : forall l, (forall i, In i l -> In i A) -> ForallOrdPairs (LLVM_sim.rsv_disj sf1) l ->
++                         ForallOrdPairs (LLVM_sim.rsv_disj sfF) l).
++        { induction l as [|i l IHl]; intros Hsub' H; [constructor|].
++          inversion H as [|? ? Hi Hl]; subst. constructor.
++          - apply Forall_forall. intros j Hjl p q Hp Hq. rewrite Forall_forall in Hi.
++            unfold LLVM_sim.rsv_block in Hp, Hq.
++            rewrite HAreg in Hp by (apply Hsub'; left; reflexivity).
++            rewrite HAreg in Hq by (apply Hsub'; right; exact Hjl).
++            exact (Hi j Hjl p q Hp Hq).
++          - apply IHl; [intros j Hj; apply Hsub'; right; exact Hj|exact Hl]. }
++        apply Hgen; [auto|exact Hdisj].
++      - intros a (Hn & Hal'). split; [split; [exact Hal'|]|].
++        + rewrite (in_heap_same _ _ _ Eh1). intros Hh. apply Hn, (proj1 Hmem), Hh.
++        + intros Hs. apply Hn. destruct Hsk as (_ & Hsl). exact (proj1 (Hsl a Hs)).
++      - intros frs Hc f Hf a Ha (Hn & _). apply Hn.
++        destruct Hsk as ((frs0 & Hc0 & Hfr0 & _) & _).
++        pose proof HI as (_ & _ & _ & _ & _ & Hss & _).
++        destruct (LLVM_sim.shadow_stack_chain st st1 fp rs frs0 Hss Hc0) as [_ Hc0'].
++        { intros g Hg a' Ha'. apply M1; [auto|exact (proj1 (Hfr0 g Hg a' Ha'))]. }
++        pose proof (chain_det _ _ _ _ Hc0' Hc) as <-. exact (proj1 (Hfr0 f Hf a Ha)). }
++    destruct (IH base_env 1%positive bl fN B va c1 st1 sfF stk fp rs vs X Hbok Hsub Hub Hdis Hok1 Htr Hbin HI1
++                Htl1 Henv1 Hrsv1) as [Hoom|(st2 & sf2 & z & Hret & Hz & HI2 & (ks & Hfr & Hks) & Hkx)].
++    { left. rewrite E1, E2. exact Hoom. }
++    right. exists st2, sf2, z. split; [unfold returns; rewrite E1, E2; exact Hret|].
++    split; [exact Hz|]. split; [exact HI2|]. split.
++    - pose proof Hms as (_ & _ & _ & ks1 & Hfr1 & Hks1).
++      exists (ks1 ++ ks)%list. split; [rewrite Hfr, Hfr1; apply LLVM_sim.push_top_app|].
++      apply Forall_app. split.
++      + eapply Forall_impl; [|exact Hks1]. intros k Hk Han. exact (proj1 Han Hk).
++      + eapply Forall_impl; [|exact Hks]. intros k Hk Han. apply Hk, Hn1, Han.
++    - eapply keeps_stack_rsv; [exact Hms|exact Hkx|exact HX].
++  Qed.
++
++
+   Lemma callee_run f ft xs e rho' rho'' vs dvs st sf stk fp rs vs0 v p fpf dt :
+     fun_in_fundefs fds (f, ft, xs, e) ->
+     RM.find (Anon (Zpos f)) G = Some (Ptr fpf) -> ptr_to_int p = ptr_to_int fpf ->
+     set_lists xs vs (def_funs fds fds rho' rho') = Some rho'' ->
+     Forall2 (fun v d => exists z, d = I64 z /\ stable_repr st v z) vs dvs ->
+-    sim_stmt_fr rho'' e v ->
++    LLVM_sim.sim_entry cenv prim_of fds heap_inv G ctx tinfo main rho'' e v ->
+     INV st fp rs vs0 ->
+     oom ctx (ctx _ (Call dt (Ptr p) (Ptr tinfo :: dvs))) (st, ((sf, stk), G)) \/
+     exists st3 z,
+@@ -583,11 +1016,8 @@ Section CallCases.
+     assert (Hframe : new_frame (combine (df_args df) (Ptr tinfo :: dvs)) = callee_frame xs dvs)
+       by (rewrite Hargs; reflexivity).
+     rewrite Hframe in Hpush.
+-    assert (Hok1 : env_ok2 e base_env 1%positive)
+-      by (intros y; split; [intros _|left]; reflexivity).
+-    destruct (IH base_env 0%N 1%positive bl fN (blks (df_instrs df)) (Some p0) 1%positive st1
+-                (callee_frame xs dvs) (sf :: stk) fp rs vs0 Hbok Hsub Hub Hdis Hok1 Htr Hbin HI1
+-                (callee_tinfo xs dvs) Henv (room_0 _ _ _ _ HI1))
++    destruct (entry_sim rho'' e v (Some p0) (blks (df_instrs df)) st1 (callee_frame xs dvs) (sf :: stk) fp rs vs0 bl fN
++                IH Hbok Hsub Hub Hdis Htr Hbin HI1 (callee_tinfo xs dvs) Henv)
+       as [Hoom|(st2 & sfb & z & Hret & Hz & HI2 & (ks & Hfr & Hks) & Hkeep)].
+     { left. eapply oom_eutt; [symmetry; exact Hctx|].
+       eapply oom_denote_function_body; [exact Hinit|exact Hfind|exact Hphis| |exact Hoom].
+@@ -712,7 +1142,7 @@ Section CallCases.
+     get_list ys rho = Some vs ->
+     find_def f' fl = Some (ft', xs, e_body) ->
+     set_lists xs vs (def_funs fl fl rho' rho') = Some rho'' ->
+-    sim_stmt_fr rho'' e_body v ->
++    sim_entry rho'' e_body v ->
+     sim_stmt_fr rho (Eapp f ft ys) v.
+   Proof.
+     intros Hf Hys Hfd Hset IH env chunk fresh blks fN B va c st sf stk fp rs vs0
+@@ -889,7 +1319,7 @@ Section CallCases.
+            l tmt c (K : block_id + dvalue -> CFGtop ((block_id * block_id) + dvalue)),
+       M.get f rho = Some (Vfun rho' fl f') -> get_list ys rho = Some vs_a ->
+       find_def f' fl = Some (ft', xs, e_body) ->
+-      set_lists xs vs_a (def_funs fl fl rho' rho') = Some rho'' -> sim_stmt_fr rho'' e_body v ->
++      set_lists xs vs_a (def_funs fl fl rho' rho') = Some rho'' -> sim_entry rho'' e_body v ->
+       env_ok2 (Eletapp x f ft ys e') env fresh ->
+       env_rel (occurs_free (Eletapp x f ft ys e')) rho env sf st ->
+       is_fun fs x = false -> ~ occurs_free (Eletapp x f ft ys e') x ->
+@@ -913,7 +1343,7 @@ Section CallCases.
+     get_list ys rho = Some vs_a ->
+     find_def f' fl = Some (ft', xs, e_body) ->
+     set_lists xs vs_a (def_funs fl fl rho' rho') = Some rho'' ->
+-    sim_stmt_fr rho'' e_body v ->
++    sim_entry rho'' e_body v ->
+     sim_stmt_fr (M.set x v rho) e' v' ->
+     sim_stmt_fr rho (Eletapp x f ft ys e') v'.
+   Proof.
+@@ -1068,59 +1498,6 @@ Section CallCases.
+     reads_ptr st q r -> ptr_to_int q' = ptr_to_int q -> ptr_provenance q' = wildcard_prov -> reads_ptr st q' r.
+   Proof. intros H E P. eapply read_reprov; [exact H|exact E|]. intros. rewrite P. reflexivity. Qed.
+ 
+-  (* ================================================================ *)
+-  (** ** Stepping through flattened straight-line code *)
+-
+-  (** A run of (unflattened) code, one transferable instruction at a time. *)
+-  Inductive orig_runs (va : option ptr) (stk : stack) (g : global_env) :
+-    code dtyp -> state -> stack_frame -> state -> stack_frame -> Prop :=
+-  | OR_nil st sf : orig_runs va stk g [] st sf st sf
+-  | OR_cons i l st sf st1 sf1 st2 sf2 :
+-      Flatten_sem.instr_ok i -> Flatten_sem.instr_evals st sf stk g i ->
+-      runs ctx (denote_instr i va) (st, ((sf, stk), g)) (st1, ((sf1, stk), g)) tt ->
+-      orig_runs va stk g l st1 sf1 st2 sf2 -> orig_runs va stk g (i :: l) st sf st2 sf2.
+-
+-  Lemma orig_runs_app va stk g l1 l2 st sf st1 sf1 st2 sf2 :
+-    orig_runs va stk g l1 st sf st1 sf1 -> orig_runs va stk g l2 st1 sf1 st2 sf2 ->
+-    orig_runs va stk g (l1 ++ l2)%list st sf st2 sf2.
+-  Proof. induction 1; intros Hl2; [exact Hl2|]. econstructor; eauto. Qed.
+-
+-  Lemma orig_runs_one va stk g i st sf st1 sf1 :
+-    Flatten_sem.instr_ok i -> Flatten_sem.instr_evals st sf stk g i ->
+-    runs ctx (denote_instr i va) (st, ((sf, stk), g)) (st1, ((sf1, stk), g)) tt ->
+-    orig_runs va stk g [i] st sf st1 sf1.
+-  Proof. intros. econstructor; eauto. constructor. Qed.
+-
+-  Lemma flat_tail_orig {R} va stk g l st sf st' sf' :
+-    orig_runs va stk g l st sf st' sf' ->
+-    forall lo c sfF l2 tmt (K : block_id + dvalue -> CFGtop R),
+-      (lo <= c)%positive -> Flatten_sem.agree_except lo c sf sfF ->
+-      exists c' sfF', (c <= c')%positive /\ Flatten_sem.agree_except lo c' sf' sfF' /\
+-        Flatten_sem.run ctx (Flatten_sem.flat_tail va (l ++ l2)%list tmt c K) (st, ((sfF, stk), g))
+-        ≈ Flatten_sem.run ctx (Flatten_sem.flat_tail va l2 tmt c' K) (st', ((sfF', stk), g)).
+-  Proof.
+-    induction 1 as [st sf|i l st sf st1 sf1 st2 sf2 Hok Hev Hrun H IH];
+-      intros lo c sfF l2 tmt K Hlo Hag.
+-    - exists c, sfF. split; [apply Pos.le_refl|]. split; [exact Hag|reflexivity].
+-    - destruct (Flatten_sem.flat_tail_instr ctx va lo c i (l ++ l2)%list tmt K st sf sfF stk g st1 sf1 stk g
+-                  Hok Hev Hlo Hag Hrun) as (Hc & sf1F & Hag1 & E).
+-      destruct (IH lo (snd (Flatten_sem.flat_instrP i c)) sf1F l2 tmt K ltac:(lia) Hag1) as (c' & sfF' & Hc' & Hag' & E').
+-      exists c', sfF'. split; [lia|]. split; [exact Hag'|].
+-      cbn [app]. rewrite E. exact E'.
+-  Qed.
+-
+-  Lemma flat_tail_orig_oom {R} va stk g l st sf st' sf' i lo c sfF l2 tmt (K : block_id + dvalue -> CFGtop R) :
+-    orig_runs va stk g l st sf st' sf' ->
+-    Flatten_sem.instr_ok i -> Flatten_sem.instr_evals st' sf' stk g i ->
+-    oom ctx (denote_instr i va) (st', ((sf', stk), g)) ->
+-    (lo <= c)%positive -> Flatten_sem.agree_except lo c sf sfF ->
+-    ends_in_oom (Flatten_sem.run ctx (Flatten_sem.flat_tail va (l ++ i :: l2)%list tmt c K) (st, ((sfF, stk), g))).
+-  Proof.
+-    intros H Hok Hev Hoom Hlo Hag.
+-    destruct (flat_tail_orig va stk g l st sf st' sf' H lo c sfF (i :: l2) tmt K Hlo Hag) as (c' & sfF' & Hc & Hag' & E).
+-    rewrite E. eapply (Flatten_sem.flat_tail_instr_oom ctx va lo c'); eauto. lia.
+-  Qed.
+-
+   (* ================================================================ *)
+   (** ** The safepoint code of [Eletapp], converted *)
+ 
+@@ -1354,14 +1731,6 @@ Section CallCases.
+     exists q'. exact E.
+   Qed.
+ 
+-  Lemma alloc_post_end st st1 sz p : (0 < sz)%N -> alloc_post st st1 sz p -> ptr_to_int p + Z.of_N sz <= 2^64.
+-  Proof.
+-    intros Hsz (_ & (ptrs & C & L & _) & _).
+-    destruct (nth_error ptrs (N.to_nat sz - 1)) as [q|] eqn:E;
+-      [|apply nth_error_None in E; lia].
+-    destruct (C _ _ E) as [Hi _]. pose proof (ptr_to_int_range q). lia.
+-  Qed.
+-
+   Lemma alloc_word_writable st st1 sz p off q :
+     alloc_post st st1 sz p -> ptr_off p off q -> 0 <= off -> off + 8 <= Z.of_N sz ->
+     writable_word st1 q.
+@@ -1508,109 +1877,6 @@ Section CallCases.
+     - apply (roots_ok_drop st11 rs1 rs vs1 vs H7 L).
+   Qed.
+ 
+-  (* ================================================================ *)
+-  (** ** Bookkeeping of memory steps *)
+-
+-  Definition allocd (st : state) (a : Z) : Prop := IntMaps.lookup a (mem_of st) <> None.
+-
+-  Lemma allocd_aid st a : allocd st a <-> aid_at st a <> None.
+-  Proof. unfold allocd, aid_at. destruct (IntMaps.lookup a (mem_of st)); cbn; split; congruence. Qed.
+-
+-  (** The allocated bytes of [st] are unchanged in [st']. *)
+-  Definition pres (st st' : state) : Prop :=
+-    heap_of st' = heap_of st /\
+-    (forall a, allocd st a -> IntMaps.lookup a (mem_of st') = IntMaps.lookup a (mem_of st)).
+-
+-  (** Allocated bytes of [st] stay allocated with the same allocation id. *)
+-  Definition aidp (st st' : state) : Prop := forall a, allocd st a -> aid_at st' a = aid_at st a.
+-
+-  Lemma pres_refl st : pres st st.
+-  Proof. split; auto. Qed.
+-
+-  Lemma pres_allocd st st' a : pres st st' -> allocd st a -> allocd st' a.
+-  Proof. intros (_ & H) Ha. unfold allocd. rewrite H; assumption. Qed.
+-
+-  Lemma aidp_allocd st st' a : aidp st st' -> allocd st a -> allocd st' a.
+-  Proof. intros H Ha. apply allocd_aid. rewrite H by exact Ha. apply allocd_aid, Ha. Qed.
+-
+-  Lemma aidp_trans st1 st2 st3 : aidp st1 st2 -> aidp st2 st3 -> aidp st1 st3.
+-  Proof. intros H1 H2 a Ha. rewrite H2 by (eapply aidp_allocd; eauto). apply H1, Ha. Qed.
+-
+-  Lemma aidp_all st st' : (forall a, aid_at st' a = aid_at st a) -> aidp st st'.
+-  Proof. intros H a _. apply H. Qed.
+-
+-  Lemma aidp_pres st st' : pres st st' -> aidp st st'.
+-  Proof. intros (_ & H) a Ha. unfold aid_at. rewrite H by exact Ha. reflexivity. Qed.
+-
+-  Lemma pres_alloc st0 st st1 sz p :
+-    pres st0 st -> alloc_post st st1 sz p -> pres st0 st1.
+-  Proof.
+-    intros (E & H) Hap. pose proof Hap as (E1 & _). split; [congruence|].
+-    intros a Ha. rewrite (alloc_post_allocated _ _ _ _ _ Hap); [apply H, Ha|].
+-    eapply pres_allocd; [split; eauto|exact Ha].
+-  Qed.
+-
+-  Lemma pres_write st0 st st1 q :
+-    pres st0 st -> write_post st st1 q ->
+-    (forall a, ptr_to_int q <= a < ptr_to_int q + 8 -> ~ allocd st0 a) -> pres st0 st1.
+-  Proof.
+-    intros (E & H) (E1 & _ & _ & Hout & _) Hq. split; [congruence|].
+-    intros a Ha. rewrite Hout; [apply H, Ha|]. intros Hr. apply (Hq a Hr Ha).
+-  Qed.
+-
+-  Lemma pres_writes st0 st st1 qs :
+-    pres st0 st -> writes_post st st1 qs ->
+-    (forall a, Exists (fun q => ptr_to_int q <= a < ptr_to_int q + 8) qs -> ~ allocd st0 a) -> pres st0 st1.
+-  Proof.
+-    intros (E & H) (E1 & _ & _ & Hout & _) Hq. split; [congruence|].
+-    intros a Ha. rewrite Hout; [apply H, Ha|].
+-    apply Forall_forall. intros q Hin Hr. apply (Hq a); [apply Exists_exists; eauto|exact Ha].
+-  Qed.
+-
+-  Lemma slots_ok_intro (P : ptr -> Z -> Prop) p ws : forall i0,
+-    (forall k w, nth_error ws k = Some w -> exists q, ptr_off p (8 * Z.of_nat (i0 + k)) q /\ P q w) ->
+-    slots_ok P p i0 ws.
+-  Proof.
+-    induction ws as [|w ws IH]; intros i0 H; [exact I|]. split.
+-    - destruct (H 0%nat w eq_refl) as (q & Hq & Pq). exists q. rewrite Nat.add_0_r in Hq. auto.
+-    - apply IH. intros k w' Hk. destruct (H (S k) w' Hk) as (q & Hq & Pq). exists q.
+-      rewrite Nat.add_succ_r in Hq. cbn [Nat.add] in Hq |- *. replace (S i0 + k)%nat with (S (i0 + k)) by lia. auto.
+-  Qed.
+-
+-  Lemma slot_ptrs_nth p i0 qs : slot_ptrs p i0 qs ->
+-    forall k q, nth_error qs k = Some q -> ptr_off p (8 * Z.of_nat (i0 + k)) q.
+-  Proof.
+-    revert i0. induction qs as [|q0 qs IH]; intros i0 H k q Hk; [destruct k; discriminate|].
+-    destruct H as [H0 H]. destruct k as [|k]; cbn in Hk.
+-    - injection Hk as <-. rewrite Nat.add_0_r. exact H0.
+-    - rewrite Nat.add_succ_r. apply (IH (S i0) H k q Hk).
+-  Qed.
+-
+-  Lemma alloc_post_allocd st st1 sz p a :
+-    alloc_post st st1 sz p -> ptr_to_int p <= a < ptr_to_int p + Z.of_N sz ->
+-    exists aid, aid_at st1 a = Some aid /\ access_allowed (ptr_provenance p) aid = true.
+-  Proof.
+-    intros Hap Ha. pose proof (alloc_post_end st st1 sz p ltac:(lia) Hap) as Hend.
+-    destruct (@int_to_ptr_total a (ptr_provenance p)) as (q & _ & Eq & Pq); [pose proof (ptr_to_int_range p); lia|].
+-    destruct Hap as (_ & _ & _ & _ & Hw). destruct (Hw q Pq ltac:(lia)) as (aid & Haid & Hacc).
+-    exists aid. rewrite Eq in Haid. rewrite Pq in Hacc. auto.
+-  Qed.
+-
+-  Lemma alloc_post_fresh st st1 sz p a : alloc_post st st1 sz p -> ptr_to_int p <= a -> ~ allocd st a.
+-  Proof. intros (_ & _ & Hf & _) Ha H. apply H, Hf, Ha. Qed.
+-
+-  Lemma alloc_post_frames st st1 sz p :
+-    alloc_post st st1 sz p ->
+-    exists ks, frames_of st1 = push_top ks (frames_of st) /\ Forall (fun k => ~ allocd st (ptr_to_int k)) ks.
+-  Proof.
+-    intros Hap. pose proof Hap as (_ & (ptrs & C & _ & Ef) & _). exists ptrs. split; [exact Ef|].
+-    apply Forall_forall. intros k Hk. destruct (In_consec _ _ _ C Hk) as (i & _ & Ei & _).
+-    eapply alloc_post_fresh; [exact Hap|]. lia.
+-  Qed.
+-
+-  Lemma noflat_ss s k : Flatten_sem.is_flat (ssname s k) = false.
+-  Proof. apply Flatten_sem.is_flat_ssname. Qed.
+-
+   Lemma Forall2_of_nth {A B} (R : A -> B -> Prop) l1 l2 :
+     length l1 = length l2 ->
+     (forall i a b, nth_error l1 i = Some a -> nth_error l2 i = Some b -> R a b) -> Forall2 R l1 l2.
+@@ -2009,7 +2275,7 @@ Section CallCases.
+            l tmt c (K : block_id + dvalue -> CFGtop ((block_id * block_id) + dvalue)),
+       M.get f rho = Some (Vfun rho' fl f') -> get_list ys rho = Some vs_a ->
+       find_def f' fl = Some (ft', xs, e_body) ->
+-      set_lists xs vs_a (def_funs fl fl rho' rho') = Some rho'' -> sim_stmt_fr rho'' e_body v ->
++      set_lists xs vs_a (def_funs fl fl rho' rho') = Some rho'' -> sim_entry rho'' e_body v ->
+       env_ok2 (Eletapp x f ft ys e') env fresh ->
+       env_rel (occurs_free (Eletapp x f ft ys e')) rho env sf st ->
+       is_fun fs x = false -> ~ occurs_free (Eletapp x f ft ys e') x ->
+@@ -2296,7 +2562,7 @@ Section CallCases.
+     get_list ys rho = Some vs_a ->
+     find_def f' fl = Some (ft', xs, e_body) ->
+     set_lists xs vs_a (def_funs fl fl rho' rho') = Some rho'' ->
+-    sim_stmt_fr rho'' e_body v ->
++    sim_entry rho'' e_body v ->
+     sim_stmt_fr (M.set x v rho) e' v' ->
+     sim_stmt_fr rho (Eletapp x f ft ys e') v'.
+   Proof. apply sim_case_letapp_of_la_spec, la_spec_holds. Qed.
+@@ -2336,11 +2602,11 @@ Section CallCases.
+     get_list ys rho = Some vs ->
+     find_def f' fl = Some (t, xs, e) ->
+     set_lists xs vs (def_funs fl fl rho' rho') = Some rho'' ->
+-    sim_stmt rho'' e v ->
++    sim_entry rho'' e v ->
+     sim_stmt rho (Eapp f t ys) v.
+   Proof.
+     intros H1 H2 H3 H4 IH. apply sim_stmt_fr_weaken.
+-    exact (sim_case_app_fr rho rho' fl f' vs xs e rho'' f t t ys v H1 H2 H3 H4 (sim_stmt_fr_of_sim_stmt _ _ _ IH)).
++    exact (sim_case_app_fr rho rho' fl f' vs xs e rho'' f t t ys v H1 H2 H3 H4 IH).
+   Qed.
+ 
+   (** The [Eletapp] case, with the premises of [BStep_letapp]. *)
+@@ -2349,13 +2615,13 @@ Section CallCases.
+     get_list ys rho = Some vs ->
+     find_def f' fl = Some (t, xs, e_body) ->
+     set_lists xs vs (def_funs fl fl rho' rho') = Some rho'' ->
+-    sim_stmt rho'' e_body v ->
++    sim_entry rho'' e_body v ->
+     sim_stmt (M.set x v rho) e v' ->
+     sim_stmt rho (Eletapp x f t ys e) v'.
+   Proof.
+     intros H1 H2 H3 H4 IHb IHk. apply sim_stmt_fr_weaken.
+     exact (sim_case_letapp_fr rho rho' fl f' vs xs e_body rho'' x f t t ys e v v' H1 H2 H3 H4
+-             (sim_stmt_fr_of_sim_stmt _ _ _ IHb) (sim_stmt_fr_of_sim_stmt _ _ _ IHk)).
++             IHb (sim_stmt_fr_of_sim_stmt _ _ _ IHk)).
+   Qed.
+ 
+ End CallCases.
+diff --git a/theories/CodegenLLVM/LLVM_toplevel_link.v b/theories/CodegenLLVM/LLVM_toplevel_link.v
+index 52f63f6..a9baccc 100644
+--- a/theories/CodegenLLVM/LLVM_toplevel_link.v
++++ b/theories/CodegenLLVM/LLVM_toplevel_link.v
+@@ -25,7 +25,7 @@ From CertiRocq.Common Require Import AstCommon.
+ From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten
+      LambdaANF_to_LLVM_statement LLVM_interp_lemmas LLVM_call_lemmas LLVM_convert
+      LLVM_exp_lemmas LLVM_mem_lemmas LLVM_emit_syntax LLVM_instr_lemmas LLVM_sim.
+-From CertiRocq.CodegenLLVM Require Flatten_sem.
++From CertiRocq.CodegenLLVM Require Flatten_sem Hoist Hoist_flat.
+ 
+ From Vellvm Require Import
+   Utils Syntax Params
+@@ -357,8 +357,11 @@ Lemma cdecl_name (d : declaration typ) : dc_name (cdecl d) = dc_name d.
+ Proof. destruct d; reflexivity. Qed.
+ 
+ Lemma conv_flat_name (d : Ldef) :
+-  dc_name (df_prototype (conv_def (flat_def d))) = dc_name (df_prototype d).
+-Proof. cbn [conv_def df_prototype]. rewrite cdecl_name, flat_def_proto. reflexivity. Qed.
++  dc_name (df_prototype (conv_def (Hoist.hoist_def (flat_def d)))) = dc_name (df_prototype d).
++Proof.
++  cbn [conv_def df_prototype]. rewrite cdecl_name. unfold Hoist.hoist_def.
++  destruct (df_instrs (flat_def d)). cbn [df_prototype]. rewrite flat_def_proto. reflexivity.
++Qed.
+ 
+ Lemma funs_to_defs_names' go ga po fs fds :
+   map (fun d => dc_name (df_prototype d)) (funs_to_defs go ga po fs fds) =
+@@ -432,8 +435,9 @@ Section Program.
+ 
+   Definition main_ldef : Ldef := mk_fun go ga prim_of fs (Name "certirocq_main") [] main.
+   Definition pdefs : list Ldef := (funs_to_defs go ga prim_of fs fds ++ [main_ldef])%list.
+-  Definition cdefs : list (definition dtyp (cfg dtyp)) := map (fun d => conv_def (flat_def d)) pdefs.
+-  Definition main_cdef := conv_def (flat_def main_ldef).
++  Definition cdefs : list (definition dtyp (cfg dtyp)) :=
++    map (fun d => conv_def (Hoist.hoist_def (flat_def d))) pdefs.
++  Definition main_cdef := conv_def (Hoist.hoist_def (flat_def main_ldef)).
+ 
+   Definition the_mcfg : CFG.mcfg dtyp :=
+     {| m_name := None; m_target := None; m_datalayout := None;
+@@ -744,6 +748,22 @@ Proof.
+   apply unique_fun_ids. assumption.
+ Qed.
+ 
++(** The simulation of a function body whose entry block has its allocas
++    hoisted ([LLVM_sim_cases_call.entry_sim]): the form in which the
++    simulation is used for a call and for the activation of [main]. *)
++Definition entry_result (cenv : ctor_env) (prim_of : positive -> option (string * bool)) (fds : fundefs)
++           (heap_inv : state -> ptr -> Prop) (G : global_env) (ctx : CallE ~> itree (CallE +' MCFGEtop))
++           (tinfo : ptr) (main : term.exp) (rho : eval.env) (e : term.exp) (v : term.val) : Prop :=
++  forall va B st sf stk fp rs vs bl fN,
++    body_ok cenv e -> subterm_or_eq e (Efun fds main) -> unique_bindings e ->
++    Ensembles.Disjoint _ (bound_var e) (occurs_free e) ->
++    translate_cfg (ord_of cenv) (arity_of cenv) prim_of (fun_ids fds) base_env 0%N e 1%positive = (bl, fN) ->
++    blocks_in B bl ->
++    INV cenv fds heap_inv G tinfo st fp rs vs -> tinfo_local tinfo sf ->
++    env_rel cenv fds G tinfo (occurs_free e) rho base_env sf st ->
++    sim_result cenv fds heap_inv G tinfo st stk fp rs vs v
++      (interp_mcfg (interp_mrec ctx (tail_of va B (Hoist.hoist_block (flatB (cblock (hd_blk bl)) 1)))) (st, ((sf, stk), G))).
++
+ Section Main_activation.
+   Variable cenv : ctor_env.
+   Variable prim_of : positive -> option (string * bool).
+@@ -772,7 +792,7 @@ Section Main_activation.
+   Definition rho_main : eval.env := def_funs fds fds (M.empty _) (M.empty _).
+ 
+   Variable v : term.val.
+-  Hypothesis Hsim : sim_stmt cenv prim_of fds heap_inv G ctx tinfo main rho_main main v.
++  Hypothesis Hsim : entry_result cenv prim_of fds heap_inv G ctx tinfo main rho_main main v.
+ 
+   Theorem main_activation st1 sf0 stk0 :
+     INV0 heap_inv tinfo fp st1 ->
+@@ -791,23 +811,33 @@ Section Main_activation.
+     destruct (translate_cfg_labels go ga prim_of fs base_env 0%N _ _ _ _ Etr) as [_ Hlbl].
+     destruct (mk_fun_spec go ga prim_of fs (Name "certirocq_main") [] main _ _ Etr)
+       as (b' & rest' & E & Hdi & _ & Hargs). injection E as <- <-.
+-    (* the shape of the converted, flattened definition *)
+-    set (b0 := flatB (cblock b) 1).
++    (* the shape of the converted, flattened definition, its allocas hoisted *)
++    set (b0 := Hoist.hoist_block (flatB (cblock b) 1)).
+     set (B := b0 :: fst (Flatten_sem.flat_blocksP (map cblock rest)
+                           (snd (Flatten_sem.flat_blockP (cblock b) 1)))).
+     assert (Hdef : df_instrs (main_cdef cenv prim_of fds main) =
+                    {| init := blk_id b; blks := B; args := [Name "tinfo"] |} /\
+                    df_args (main_cdef cenv prim_of fds main) = [Name "tinfo"]).
+-    { unfold main_cdef. pose proof (Flatten_sem.conv_def_flat_def (main_ldef cenv prim_of fds main)) as Hc.
+-      cbv zeta in Hc. rewrite Hc. unfold main_ldef. fold go ga fs. rewrite Hdi, Hargs. split; reflexivity. }
++    { unfold main_cdef. rewrite <- Hoist_flat.flat_def_hoist.
++      pose proof (Flatten_sem.conv_def_flat_def (Hoist.hoist_def (main_ldef cenv prim_of fds main))) as Hc.
++      assert (Hhd : df_instrs (Hoist.hoist_def (main_ldef cenv prim_of fds main)) = (Hoist.hoist_block b, rest))
++        by (unfold Hoist.hoist_def, main_ldef; fold go ga fs; rewrite Hdi; reflexivity).
++      assert (Hha : df_args (Hoist.hoist_def (main_ldef cenv prim_of fds main)) = [Name "tinfo"]).
++      { unfold Hoist.hoist_def, main_ldef. fold go ga fs. rewrite Hdi. cbn [df_args]. exact Hargs. }
++      cbv zeta in Hc. rewrite Hhd, Hha in Hc. cbn [fst snd] in Hc.
++      rewrite Hoist_flat.cblock_hoist, Hoist_flat.flat_blockP_hoist in Hc. cbn [fst snd] in Hc.
++      rewrite Hc. cbn. split; [|reflexivity].
++      f_equal; try (change (blk_id (Hoist.hoist_block ?x)) with (blk_id x); rewrite ?Flatten_sem.flat_blockP_id; apply cblock_id). }
+     destruct Hdef as [Hdi' Hargs'].
+     assert (Hinit : init (df_instrs (main_cdef cenv prim_of fds main)) = blk_id b0).
+-    { rewrite Hdi'. cbn. unfold b0. rewrite flatB_id, cblock_id. reflexivity. }
++    { rewrite Hdi'. cbn. unfold b0. change (blk_id (Hoist.hoist_block ?x)) with (blk_id x).
++      rewrite flatB_id, cblock_id. reflexivity. }
+     assert (Hfind : RM.find (blk_id b0) (ocfg_map (blks (df_instrs (main_cdef cenv prim_of fds main))))
+                     = Some b0).
+     { rewrite Hdi'. apply find_ocfg_map_cons. }
+     assert (Hphis : blk_phis b0 = []).
+-    { unfold b0. rewrite flatB_phis. apply cblock_phis_nil, Hphb. }
++    { unfold b0. change (blk_phis (Hoist.hoist_block ?x)) with (blk_phis x).
++      rewrite flatB_phis. apply cblock_phis_nil, Hphb. }
+     assert (Hlen : length [Ptr tinfo] = length (df_args (main_cdef cenv prim_of fds main)))
+       by (rewrite Hargs'; reflexivity).
+     destruct (push_call_frame_cases ctx _ _ st1 sf0 stk0 G Hlen) as [Ho|(st' & p & Hpush & Hpp)].
+@@ -815,28 +845,26 @@ Section Main_activation.
+     rewrite Hargs' in Hpush.
+     assert (H0' : INV0 heap_inv tinfo fp st') by (eapply INV0_grow; eauto; apply push_post_grow, Hpp).
+     set (sf := new_frame (combine [Name "tinfo"] [Ptr tinfo])) in Hpush.
+-    assert (Hsr := Hsim base_env 0%N 1%positive (b :: rest) f' B (Some p) 1%positive st' sf
+-                        (sf0 :: stk0) fp [] []).
++    assert (Hsr := Hsim (Some p) B st' sf (sf0 :: stk0) fp [] [] (b :: rest) f').
+     destruct Hsr as [Ho|(st2 & sf2 & z & Hret & Hstab & HINV & (ks & Hfr & _) & _)].
+     - exact Hbo.
+     - apply Relation_Operators.rt_step, dsubterm_fds2.
+     - exact Hub.
+     - eapply main_disjoint; eauto.
+-    - intros y. split; intros _; [left|]; reflexivity.
+     - exact Etr.
+     - (* blocks_in *)
+       intros bb Hbb. cbn [tl] in Hbb.
+       destruct (flat_blocksP_in rest (snd (Flatten_sem.flat_blockP (cblock b) 1)) bb Hbb) as (c' & Hc').
+       exists c'. rewrite <- (cblock_id bb), <- (flatB_id (cblock bb) c').
+       apply find_ocfg_map; [|right; exact Hc'].
+-      unfold B. cbn [map]. unfold b0. rewrite flatB_id, Flatten_sem.flat_blocksP_ids, map_map.
++      unfold B. cbn [map]. unfold b0. change (blk_id (Hoist.hoist_block ?x)) with (blk_id x).
++      rewrite flatB_id, Flatten_sem.flat_blocksP_ids, map_map.
+       rewrite (map_ext _ blk_id cblock_id). rewrite cblock_id. exact Hlbl.
+     - apply INV0_INV; auto.
+     - unfold tinfo_local, sf, new_frame. cbn. first [reflexivity|apply rfind_add_eq].
+     - intros x Hx. pose proof (main_free _ _ _ _ Hprog Hx) as Hn.
+       exists (Vfun (M.empty _) fds x). split; [apply def_funs_eq, Hn|].
+       rewrite is_fun_true by (apply name_in_fun_ids, Hn). exists (M.empty _). reflexivity.
+-    - apply (INV0_room heap_inv tinfo fp), H0'.
+     - (* out of memory in the body *)
+       left. eapply oom_denote_function_body; [exact Hinit|exact Hfind|exact Hphis| |].
+       + exact Hpush.
+@@ -1010,7 +1038,7 @@ Definition sim_exp_statement : Prop :=
+   llvm_restricted cenv fds main ->
+   forall rho e v n,
+     bstep_e pfs cenv rho e v n ->
+-    sim_stmt cenv prim_of fds heap_inv G ctx tinfo main rho e v.
++    entry_result cenv prim_of fds heap_inv G ctx tinfo main rho e v.
+ 
+ (* ------------------------------------------------------------------ *)
+ (** ** The whole program *)
+@@ -1075,7 +1103,7 @@ Section Whole.
+     destruct (G_ok_main _ _ _ _ _ HGok) as (pm & Hpm).
+     set (ctx := ctx_of (fun_table cenv prim_of fds main gc_den G)).
+     (* the main simulation lemma, instantiated for the real knot *)
+-    assert (Hsim : sim_stmt cenv prim_of fds heap_inv G ctx tinfo main (rho_main fds) main v).
++    assert (Hsim : entry_result cenv prim_of fds heap_inv G ctx tinfo main (rho_main fds) main v).
+     { eapply (SIM cenv pfs prim_of fds heap_inv gc G ctx tinfo); [| | | | | | | exact Hprog | exact Hev'].
+       - exact Hmut.
+       - intros st ls fp' rs vs nalloc. apply (Hgcc G tinfo st ls fp' rs vs nalloc).
+diff --git a/theories/CodegenLLVM/LambdaANF_to_LLVM_statement.v b/theories/CodegenLLVM/LambdaANF_to_LLVM_statement.v
+index 96b21f3..505943f 100644
+--- a/theories/CodegenLLVM/LambdaANF_to_LLVM_statement.v
++++ b/theories/CodegenLLVM/LambdaANF_to_LLVM_statement.v
+@@ -23,7 +23,7 @@ From ExtLib Require Import Structures.Monads.
+ From CertiRocq.LambdaANF Require Import term term_util eval identifiers.
+ From CertiRocq.Common Require Import AstCommon.
+ From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten.
+-From CertiRocq.CodegenLLVM Require LLVM_fragment.
++From CertiRocq.CodegenLLVM Require LLVM_fragment Hoist.
+ 
+ From Vellvm Require Import
+   Utils Syntax Params
+@@ -52,11 +52,12 @@ Definition ord_of (cenv : ctor_env) (t : ctor_tag) : N :=
+ Definition arity_of (cenv : ctor_env) (t : ctor_tag) : N :=
+   match M.get t cenv with Some info => ctor_arity info | None => 0%N end.
+ 
+-(** What [LambdaANF_to_LLVM_Wrapper] in [CodegenLLVM/toplevel.v] emits for a
+-    program in the checked fragment ([toplevel.LambdaANF_to_LLVM_Wrapper_fragment]). *)
++(** What [LambdaANF_to_LLVM_Wrapper] in [CodegenLLVM/toplevel.v] emits: the
++    flattened module with the static allocas of each function's entry block
++    moved to its front ([Hoist.hoist_prog]). *)
+ Definition emitted (cenv : ctor_env) (prim_of : positive -> option (string * bool))
+            (e : term.exp) : LLprog :=
+-  flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) prim_of e).
++  Hoist.hoist_prog (flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) prim_of e)).
+ 
+ (* ------------------------------------------------------------------ *)
+ (** ** Reading Vellvm memory *)
+diff --git a/theories/_CoqProject b/theories/_CoqProject
+index 6738cd1..35cdb31 100644
+--- a/theories/_CoqProject
++++ b/theories/_CoqProject
+@@ -123,6 +123,7 @@ CodegenLLVM/LLVM_convert.v
+ CodegenLLVM/LLVM_exp_lemmas.v
+ CodegenLLVM/LLVM_mem_lemmas.v
+ CodegenLLVM/LLVM_emit_syntax.v
++CodegenLLVM/Hoist_emit.v
+ CodegenLLVM/LLVM_emit_facts.v
+ CodegenLLVM/LLVM_instr_lemmas.v
+ CodegenLLVM/Flatten_sem.v
