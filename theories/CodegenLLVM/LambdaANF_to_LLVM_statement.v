@@ -52,7 +52,8 @@ Definition ord_of (cenv : ctor_env) (t : ctor_tag) : N :=
 Definition arity_of (cenv : ctor_env) (t : ctor_tag) : N :=
   match M.get t cenv with Some info => ctor_arity info | None => 0%N end.
 
-(** Same as [LambdaANF_to_LLVM_Wrapper] in [CodegenLLVM/toplevel.v]. *)
+(** What [LambdaANF_to_LLVM_Wrapper] in [CodegenLLVM/toplevel.v] emits for a
+    program in the checked fragment ([toplevel.LambdaANF_to_LLVM_Wrapper_fragment]). *)
 Definition emitted (cenv : ctor_env) (prim_of : positive -> option (string * bool))
            (e : term.exp) : LLprog :=
   flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) prim_of e).

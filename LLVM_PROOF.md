@@ -37,7 +37,12 @@ and no section hypothesis remains in the theorem.
 - **Program.** The code the pipeline emits, `flatten_prog (compile_prog …)`, is
   linked with a runtime prelude, converted (`convert_types`), and run with
   Vellvm's `interp_mcfg`. The memory model is Vellvm's concrete model with
-  64-bit finite pointers (`ParamsV IP64Bit`).
+  64-bit finite pointers (`ParamsV IP64Bit`). For a program that passes
+  the fragment check `llvm_fragmentb`, `toplevel.LambdaANF_to_LLVM_Wrapper_fragment`
+  shows that the pipeline emits exactly this program (`llvm_fragmentb_sound`
+  gives `llvm_restricted`). Programs outside the check (for example with a
+  primitive call) are emitted as `hoist_prog (flatten_prog (compile_prog …))`
+  (`Hoist.v`, see below); the theorem says nothing about them.
 - **Conclusion.** Either the run ends in out-of-memory, or it returns
   (`eutt Ret`) a word that represents the source value in the final memory.
   The representation follows the C runtime's ABI from `values.h`; a boxed
@@ -212,6 +217,21 @@ vacuous when its hypotheses cannot hold. The hypotheses that matter:
   pairing, and `flat_id` uses `-(4n+2)`. Before, they could collide in very
   large functions.
 
+- `Hoist.v`, `toplevel.v`: for programs outside the checked fragment, the
+  pipeline puts the constant-size allocas of each function's entry block in
+  front of the block's other instructions (`hoist_prog`, after
+  `flatten_prog`). The emitter allocates a safepoint's root array and frame
+  struct at the safepoint, so an entry block that calls a function (or a
+  primitive, the form of remapped constants) before a later safepoint has
+  allocas after that call. When LLVM inlines the call and the inlined body
+  branches, the allocas move to a later block, become dynamic allocas and
+  keep LLVM from eliminating tail calls (a self-tail-recursive function then
+  uses one machine frame per iteration). `Hoist.v` proves that the pass
+  permutes the code of entry blocks only and establishes
+  `entry_allocas_first`; `toplevel.v` checks both on an example
+  (`hoist_example_before`, `hoist_example_after`). Programs in the fragment
+  are emitted unchanged.
+
 ## Files (`theories/CodegenLLVM/`)
 
 | File | Content |
@@ -295,6 +315,16 @@ allocation ids the collector clause of `runtime_correct` preserves.
   (see the findings above).
 - The plugins, extraction and benchmarks have not been built on this
   branch.
+- `hoist_prog` is outside the theorem, so programs in the fragment keep
+  the allocas where the emitter puts them. Its proof needs a variant of
+  `sim_stmt` for an entry block whose root arrays and frames are allocated
+  at the start of the activation: the `Eletapp` and chunk-head `Econstr`
+  cases currently use that their slots are fresh at the safepoint
+  (`la_pre_run`: the slots were not allocated in the state where the
+  expression starts), and `keeps_stack` would have to allow the activation's
+  own pre-allocated slots to change. Moving an alloca across a call is not a
+  local rewrite in Vellvm's concrete memory model: the address it returns
+  depends on the memory the call leaves.
 
 ## Building
 

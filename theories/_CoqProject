@@ -108,6 +108,7 @@ CodegenWasm/toplevel_theorem.v
 
 # CodegenLLVM — runnable VIR backend
 CodegenLLVM/Flatten.v
+CodegenLLVM/Hoist.v
 CodegenLLVM/LambdaANF_to_LLVM.v
 CodegenLLVM/Serialize.v
 CodegenLLVM/LLVM_fragment.v
