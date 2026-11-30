@@ -48,5 +48,17 @@ Task 3 (00:12): commit 0dbd7b9: tests/llvm-corpus/c17_entry_allocas.v, check_ent
 
 Task 3 suite (00:35): with the fixed plugin all tests and corpus programs pass (tests plain/final-gc/O2/asan; corpus checked/asan/O2; c07 c13 c15 XFAIL); logs wip/PG-ALLOCA/suite/.
 Task 4 setup: pg-bin e526773 at /var/tmp/peregrine (baseline); fixed CertiRocq installed in the switch (CodegenLLVM, Compiler/pipeline.vo, extraction.vo; originals in /var/tmp/*.installed); peregrine-tool e526773 rebuilding in /var/tmp/pt from 00:15; Lean v4.36.0 + package builds of release ccf58a0fab36 unpacked in /var/tmp/l2l (lean-to-lambdabox work/mainline 2d1722cf worktree); read access added for pure-veir, PolyFun-work, metalean, veir-catcrypt-work (Lake dependencies); VeIR patched.
-Current step: task 4.
-Next action: lake build B2Suite and the eraser, emit iflazy l, build both Peregrines, measure.
+Task 4 run 1 (00:34-00:44): fixed Peregrine (all programs hoisted) vs pg-bin: 48 modules (24 programs x k,l)
+  byte-identical to pg-bin + hoist_allocas.py; iflazy l 6528 ms / 7631 MB -> 130 ms / 9.9 MB; geo-mean
+  after/before k 0.996 (23), l 0.948 without iflazy (23). wip/PG-ALLOCA/measure/.
+Redesign (00:50-01:10): iflazy's first call is bn_nat_decEq without tinfo = Eprim, outside the theorem
+  (body_ok excludes Eprim). The pipeline now hoists only programs outside llvm_fragmentb (commit 0f849f0);
+  programs in the checked fragment are emitted exactly as the theorem states (new lemma
+  toplevel.LambdaANF_to_LLVM_Wrapper_fragment). Proof chain rebuilt (3 min, 26 files), Print Assumptions of
+  LambdaANF_to_LLVM_correct identical to the base (wip/PG-ALLOCA/print-assumptions-*.txt).
+  c17 rewritten with a PrimInt63 call: base plugin 6 entry-block allocas out of place (2 after the prim
+  call); fixed plugin 0; plain/O2/checked/asan ok (gc_calls=164).
+  Known open case: programs in the fragment with an Eletapp without live variables before a safepoint
+  (no change there; the proof would need pre-allocated-slot variants of the Eletapp/Econstr cases).
+Current step: task 4 run 2 (Peregrine rebuilt against 0f849f0 from 01:08), full suite rerun.
+Next action: compare modules with pg-bin + hoist_allocas.py, timed sweep, report.
