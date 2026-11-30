@@ -1,13 +1,10 @@
 (** * CodegenLLVM.toplevel — pipeline registration for the LambdaANF -> LLVM backend.
     The LLVM analogue of [CodegenWasm/toplevel.v] and [Codegen/toplevel.v]: unpack
     the [LambdaANF_FullTerm], reject the programs [buildable] excludes, run the
-    emitter [compile_prog], flatten it ([flatten_prog]), and lift the result
-    into a [CertiRocqTrans].  A program outside the checked fragment of the
-    correctness theorem ([llvm_fragmentb], e.g. one with a primitive call,
-    which is how remapped constants are compiled) also gets the allocas of
-    each function's entry block moved first ([hoist_prog]); a program in the
-    fragment is emitted exactly as the theorem states
-    ([LambdaANF_to_LLVM_Wrapper_fragment]). *)
+    emitter [compile_prog], flatten it ([flatten_prog]), move the allocas of each
+    function's entry block first ([hoist_prog]), and lift the result into a
+    [CertiRocqTrans].  The emitted module is the program of the correctness
+    theorem ([LambdaANF_to_LLVM_Wrapper_emitted]). *)
 
 From Vellvm Require Import Syntax.LLVMAst.
 
@@ -43,27 +40,27 @@ Definition LambdaANF_to_LLVM_Wrapper
   let '(_, _, cenv, _, _, _, _, _, prog) := t in
   let allocating p := match prim_of prims p with Some (_, true) => true | _ => false end in
   if llvm_buildable cenv allocating prog then
-    let m := flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) (prim_of prims) prog) in
-    if llvm_fragmentb cenv prog then (Ret m, "")
-    else (Ret (hoist_prog m), "The program is outside the fragment of the LLVM correctness theorem")
+    let m := hoist_prog (flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) (prim_of prims) prog)) in
+    (Ret m, if llvm_fragmentb cenv prog then ""
+            else "The program is outside the fragment of the LLVM correctness theorem")
   else
     (Err "The LLVM backend does not support this program: it has a boxed constructor with an ordinal of 251 or more, an allocation chunk larger than the nursery, or an allocating primitive", "").
 
-(** For a program in the checked fragment, the emitted module is
-    [flatten_prog (compile_prog ...)], the program of the correctness theorem
-    ([LambdaANF_to_LLVM_statement.emitted]); [llvm_fragmentb_sound] and
-    [llvm_fragment_buildable] (in [LLVM_restricted_check.v]) give
-    [llvm_restricted] and the [llvm_buildable] premise. *)
-Lemma LambdaANF_to_LLVM_Wrapper_fragment prims args t :
+(** For a buildable program, the emitted module is
+    [hoist_prog (flatten_prog (compile_prog ...))], the program of the
+    correctness theorem ([LambdaANF_to_LLVM_statement.emitted]); for a program
+    in the checked fragment, [llvm_fragmentb_sound] and [llvm_fragment_buildable]
+    (in [LLVM_restricted_check.v]) give [llvm_restricted] and the
+    [llvm_buildable] premise. *)
+Lemma LambdaANF_to_LLVM_Wrapper_emitted prims args t :
   let '(_, _, cenv, _, _, _, _, _, prog) := t in
   let allocating p := match prim_of prims p with Some (_, true) => true | _ => false end in
   llvm_buildable cenv allocating prog = true ->
-  llvm_fragmentb cenv prog = true ->
   fst (LambdaANF_to_LLVM_Wrapper prims args t) =
-    Ret (flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) (prim_of prims) prog)).
+    Ret (hoist_prog (flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) (prim_of prims) prog))).
 Proof.
-  destruct t as [[[[[[[[? ?] cenv] ?] ?] ?] ?] ?] prog]. cbv zeta. intros Hb Hf.
-  unfold LambdaANF_to_LLVM_Wrapper. rewrite Hb, Hf. reflexivity.
+  destruct t as [[[[[[[[? ?] cenv] ?] ?] ?] ?] ?] prog]. cbv zeta. intros Hb.
+  unfold LambdaANF_to_LLVM_Wrapper. rewrite Hb. reflexivity.
 Qed.
 
 Definition compile_LambdaANF_to_LLVM (prims : list (primitive * positive))

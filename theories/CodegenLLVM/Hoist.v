@@ -22,13 +22,10 @@
     either way, before the instructions that use them.
 
     The pipeline ([toplevel.LambdaANF_to_LLVM_Wrapper]) applies the pass to
-    programs outside the checked fragment of the correctness theorem
-    ([LLVM_fragment.llvm_fragmentb]), for example programs with primitive
-    calls ([Eprim]), the form remapped constants take.  A program in the
-    fragment is emitted as [flatten_prog (compile_prog ...)], the program of
-    [LLVM_sim_exp.LambdaANF_to_LLVM_correct]; that proof does not cover the
-    pass (see LLVM_PROOF.md).  This file proves the syntactic facts of the
-    pass. *)
+    every program, and the correctness theorem
+    ([LLVM_sim_exp.LambdaANF_to_LLVM_correct]) is stated for the hoisted
+    module ([LambdaANF_to_LLVM_statement.emitted]).  This file proves the
+    syntactic facts of the pass. *)
 
 From Vellvm Require Import Syntax.LLVMAst.
 From Stdlib Require Import List Bool Permutation.

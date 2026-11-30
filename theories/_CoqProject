@@ -123,6 +123,7 @@ CodegenLLVM/LLVM_convert.v
 CodegenLLVM/LLVM_exp_lemmas.v
 CodegenLLVM/LLVM_mem_lemmas.v
 CodegenLLVM/LLVM_emit_syntax.v
+CodegenLLVM/Hoist_emit.v
 CodegenLLVM/LLVM_emit_facts.v
 CodegenLLVM/LLVM_instr_lemmas.v
 CodegenLLVM/Flatten_sem.v

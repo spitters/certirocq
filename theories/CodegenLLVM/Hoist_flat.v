@@ -9,8 +9,8 @@
     the hoisted program before flattening. *)
 
 From Stdlib Require Import List Bool BinPos.
-From Vellvm Require Import Syntax.LLVMAst.
-From CertiRocq.CodegenLLVM Require Import Flatten Hoist.
+From Vellvm Require Import Syntax.LLVMAst Syntax.
+From CertiRocq.CodegenLLVM Require Import Flatten Hoist LLVM_convert.
 From CertiRocq.CodegenLLVM Require Flatten_sem.
 Import ListNotations.
 
@@ -224,3 +224,31 @@ Proof.
   unfold flatten_prog, hoist_prog. rewrite !map_map. apply map_ext.
   intros t; destruct t; cbn; try reflexivity. rewrite flat_def_hoist. reflexivity.
 Qed.
+
+(** Hoisting commutes with the type conversion. *)
+Lemma filter_map_comm {A B} (f : A -> B) (P : A -> bool) (Q : B -> bool) l :
+  (forall x, Q (f x) = P x) -> filter Q (map f l) = map f (filter P l).
+Proof.
+  intros H. induction l as [|x l IH]; [reflexivity|]. cbn. rewrite H. destruct (P x); cbn; rewrite IH; reflexivity.
+Qed.
+
+Lemma ccode_static (i : instr_id * instr typ * list (metadata typ)) :
+  is_static_alloca ((fun '(id, i, md) => (id, cinstr i, tfmap cty md)) i) = is_static_alloca i.
+Proof. destruct i as [[id ins] md]. destruct ins; try reflexivity. destruct anns; reflexivity. Qed.
+
+Lemma ccode_filter_static (l : code typ) :
+  filter is_static_alloca (ccode l) = ccode (filter is_static_alloca l).
+Proof. rewrite !ccode_eq. apply filter_map_comm. apply ccode_static. Qed.
+
+Lemma ccode_filter_other (l : code typ) :
+  filter (fun i => negb (is_static_alloca i)) (ccode l) = ccode (filter (fun i => negb (is_static_alloca i)) l).
+Proof.
+  rewrite !ccode_eq. apply filter_map_comm. intros x. rewrite ccode_static. reflexivity.
+Qed.
+
+Lemma cblock_hoist (b : LLVMAst.block typ) : cblock (hoist_block b) = hoist_block (cblock b).
+Proof.
+  rewrite !cblock_eq. unfold hoist_block, hoist_code. cbn [blk_id blk_phis blk_code blk_term blk_comments].
+  rewrite ccode_app, ccode_filter_static. f_equal. f_equal. rewrite <- ccode_filter_other. reflexivity.
+Qed.
+

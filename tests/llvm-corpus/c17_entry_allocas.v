@@ -2,10 +2,11 @@
    PrimInt63 addition, a call of the C runtime ([Eprim], which is how
    remapped constants are compiled), then a non-tail call of [step] with [k]
    and [c] live: a shadow-stack frame whose two allocas the emitter places
-   after the first call.  The program is outside the fragment of the
-   correctness theorem (it has a primitive), so the pipeline moves the
-   allocas of each entry block to its top (CodegenLLVM/Hoist.v), and
-   check_entry_allocas.py checks the emitted module.  [step] allocates a
+   after the first call.  The pipeline moves the allocas of each entry
+   block to its top (CodegenLLVM/Hoist.v), and check_entry_allocas.py
+   checks the emitted module.  The program is outside the fragment of the
+   correctness theorem (it has a primitive); c18 is the same situation in
+   the fragment.  [step] allocates a
    list of [k mod 64] cells, so the program collects.
    Targets: entry-block alloca placement; Eletapp safepoints after a
    primitive call.
