@@ -98,3 +98,4 @@ Current step: setup / design of the hoisting proof.
       bodies in LLVM_sim_cases_call (whole file compiles); LLVM_toplevel_link with hoisted definitions and
       entry_result (compiles). Next: sim_entry cases (Eproj, Eprim_val, Econstr nil/head, Eletapp,
       Ecase/Eapp/Ehalt by lifting), then sim_exp as a conjunction.
+04:26 sim_entry closed for Eproj, Eprim_val, Econstr nil, Ecase/Eapp/Ehalt (lifting) and Eletapp (no root: la_spec; roots: la_pre_run_rsv + la_frame_spec_rsv with reserved root array and frame). Remaining: chunk-head Econstr with reserved slots, sim_exp as a conjunction, toplevel.v, nonvacuity, tests.
