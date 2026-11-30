@@ -1,0 +1,13 @@
+Warning: /var/tmp/pb/tests/llvm/_build/corpus was previously bound to
+CertiRocq.LLVMTests._build.corpus; it is remapped to CertiRocq.LLVMCorpus
+[overriding-logical-loadpath,filesystem,default]
+gc_length              plain: ok (gc_calls=167) final-gc: ok (gc_calls=168) O2: ok (gc_calls=167)
+gc_map                 plain: ok (gc_calls=52) final-gc: ok (gc_calls=53) O2: ok (gc_calls=52)
+letapp_live            plain: ok (gc_calls=20) final-gc: ok (gc_calls=21) O2: ok (gc_calls=20)
+list10                 plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) O2: ok (gc_calls=0)
+match_arms             plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) O2: ok (gc_calls=0)
+mutual                 plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) O2: ok (gc_calls=0)
+nullary                plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) O2: ok (gc_calls=0)
+peano                  plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) O2: ok (gc_calls=0)
+sum_list               plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) O2: ok (gc_calls=0)
+ALL PASSED

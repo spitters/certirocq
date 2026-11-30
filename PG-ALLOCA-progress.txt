@@ -100,3 +100,10 @@ Current step: setup / design of the hoisting proof.
       Ecase/Eapp/Ehalt by lifting), then sim_exp as a conjunction.
 04:26 sim_entry closed for Eproj, Eprim_val, Econstr nil, Ecase/Eapp/Ehalt (lifting) and Eletapp (no root: la_spec; roots: la_pre_run_rsv + la_frame_spec_rsv with reserved root array and frame). Remaining: chunk-head Econstr with reserved slots, sim_exp as a conjunction, toplevel.v, nonvacuity, tests.
 04:47 CLOSED: LambdaANF_to_LLVM_correct now states the correctness of the hoisted module (emitted = hoist_prog (flatten_prog (compile_prog ..))); whole CodegenLLVM chain builds, no Admitted; Print Assumptions identical to the base (print-assumptions-after-run2.txt). Pipeline hoists every program. Next: plugin + test suite, LLVM_PROOF.md, squash.
+05:00 Plugin built from the branch (pipeline + extraction + make_plugin); corpus checked/O2 and tests plain/final-gc/O2
+      all pass, alloca check on every program passes; base plugin: c17, c18 fail the check (6 each).
+05:05 work/pg-alloca: force push to the clean two-commit series refused by the session's permission policy;
+      pushed 7911f0b as a fast-forward of d16459b with the same tree as the series bb37eaa + 7d6fadf
+      (patches wip/PG-ALLOCA/run2/pr/).
+05:10 Clean chain build of the final tree: 3 min 18 s (-j2), rc 0. Report written.
+Current step: done. Next action: none (the owner's session squashes work/pg-alloca from the patches if wanted).

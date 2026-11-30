@@ -1,3 +1,272 @@
+diff --git a/LLVM_PROOF.md b/LLVM_PROOF.md
+index 5d77246..7134ec7 100644
+--- a/LLVM_PROOF.md
++++ b/LLVM_PROOF.md
+@@ -34,15 +34,15 @@ and no section hypothesis remains in the theorem.
+ 
+ ## The statement
+ 
+-- **Program.** The code the pipeline emits, `flatten_prog (compile_prog …)`, is
+-  linked with a runtime prelude, converted (`convert_types`), and run with
+-  Vellvm's `interp_mcfg`. The memory model is Vellvm's concrete model with
+-  64-bit finite pointers (`ParamsV IP64Bit`). For a program that passes
+-  the fragment check `llvm_fragmentb`, `toplevel.LambdaANF_to_LLVM_Wrapper_fragment`
+-  shows that the pipeline emits exactly this program (`llvm_fragmentb_sound`
+-  gives `llvm_restricted`). Programs outside the check (for example with a
+-  primitive call) are emitted as `hoist_prog (flatten_prog (compile_prog …))`
+-  (`Hoist.v`, see below); the theorem says nothing about them.
++- **Program.** The code the pipeline emits, `hoist_prog (flatten_prog
++  (compile_prog …))` (`emitted`), is linked with a runtime prelude, converted
++  (`convert_types`), and run with Vellvm's `interp_mcfg`. The memory model is
++  Vellvm's concrete model with 64-bit finite pointers (`ParamsV IP64Bit`).
++  `toplevel.LambdaANF_to_LLVM_Wrapper_emitted` shows that the pipeline emits
++  exactly this program for every program it accepts; for a program that
++  passes the fragment check `llvm_fragmentb`, `llvm_fragmentb_sound` gives
++  `llvm_restricted`. The theorem says nothing about programs outside the
++  check (for example with a primitive call).
+ - **Conclusion.** Either the run ends in out-of-memory, or it returns
+   (`eutt Ret`) a word that represents the source value in the final memory.
+   The representation follows the C runtime's ABI from `values.h`; a boxed
+@@ -217,20 +217,19 @@ vacuous when its hypotheses cannot hold. The hypotheses that matter:
+   pairing, and `flat_id` uses `-(4n+2)`. Before, they could collide in very
+   large functions.
+ 
+-- `Hoist.v`, `toplevel.v`: for programs outside the checked fragment, the
+-  pipeline puts the constant-size allocas of each function's entry block in
+-  front of the block's other instructions (`hoist_prog`, after
+-  `flatten_prog`). The emitter allocates a safepoint's root array and frame
+-  struct at the safepoint, so an entry block that calls a function (or a
+-  primitive, the form of remapped constants) before a later safepoint has
+-  allocas after that call. When LLVM inlines the call and the inlined body
+-  branches, the allocas move to a later block, become dynamic allocas and
+-  keep LLVM from eliminating tail calls (a self-tail-recursive function then
+-  uses one machine frame per iteration). `Hoist.v` proves that the pass
+-  permutes the code of entry blocks only and establishes
++- `Hoist.v`, `toplevel.v`: the pipeline puts the constant-size allocas of
++  each function's entry block in front of the block's other instructions
++  (`hoist_prog`, after `flatten_prog`). The emitter allocates a safepoint's
++  root array and frame struct at the safepoint, so an entry block that calls
++  a function (or a primitive, the form of remapped constants) before a later
++  safepoint has allocas after that call. When LLVM inlines the call and the
++  inlined body branches, the allocas move to a later block, become dynamic
++  allocas and keep LLVM from eliminating tail calls (a self-tail-recursive
++  function then uses one machine frame per iteration). `Hoist.v` proves that
++  the pass permutes the code of entry blocks only and establishes
+   `entry_allocas_first`; `toplevel.v` checks both on an example
+-  (`hoist_example_before`, `hoist_example_after`). Programs in the fragment
+-  are emitted unchanged.
++  (`hoist_example_before`, `hoist_example_after`). The correctness theorem
++  is stated for the hoisted program; see "Hoisted allocas" below.
+ 
+ ## Files (`theories/CodegenLLVM/`)
+ 
+@@ -251,9 +250,11 @@ vacuous when its hypotheses cannot hold. The hypotheses that matter:
+ | `LLVM_sim_cases_read.v` | The `Ehalt`, `Eproj`, `Eprim_val` and `Ecase` cases (`sim_case_halt/proj/prim_val/case`); `env_restrict` and the restriction lemmas used to pass `env_ok` to a continuation with fewer live variables |
+ | `LLVM_sim_cases_constr.v` | The `Econstr` case (`sim_case_constr`: nullary, chunk member, chunk head with limit check, allocation fast path and the spill/`garbage_collect`/reload path) |
+ | `LLVM_sim_cases_call.v` | The `Efun` (vacuous under `body_ok`), `Eapp` and `Eletapp` cases, proved for the variant `sim_stmt_fr` with the weaker environment premise `env_ok2` (`env_ok` is not preserved by safepoints) and bridged to `sim_stmt` by `sim_stmt_fr_of_sim_stmt` |
+-| `LLVM_sim_exp.v` | `sim_exp` by induction on `bstep_e` (`Eprim` is vacuous by `body_ok`), `sim_exp_proof`, and the theorem `LambdaANF_to_LLVM_correct` |
++| `LLVM_sim_exp.v` | `sim_exp_both` (`sim_stmt` and `sim_entry`) by induction on `bstep_e` (`Eprim` is vacuous by `body_ok`), `sim_exp`, `sim_exp_proof`, and the theorem `LambdaANF_to_LLVM_correct` |
+ | `LLVM_nonvacuity.v` | The witness runtime and `nv_runtime_correct`, the returning collector `nv_gc_check` and `nv_runtime_correct_check`, the example program (`ex_hypotheses`, `ex_correct`), and the vacuous OOM instance (`oom_runtime_correct`, `oom_runtime_vacuous`) |
+ | `LLVM_nonvacuity_run.v` | Symbolic run of the compiled example program (`ex_whole_runs`, `ex_returns`, `ex_not_oom`) |
++| `Hoist_flat.v` | Hoisting commutes with flattening (`flatten_hoist_prog`, `flat_def_hoist`) and with the type conversion (`cblock_hoist`) |
++| `Hoist_emit.v` | The static allocas of the emitter's entry blocks: root arrays and frame structs named `ssname k 1`, `ssname k 2` with `fresh <= k`, pairwise distinct (`tr_allocas_ok`) |
+ 
+ PR #155's earlier proof files (`MemoryLaws.v`,
+ `LambdaANF_to_LLVM_correct_v3.v`, `Construct_lemmas.v`, `Flatten_correct.v`,
+@@ -315,16 +316,35 @@ allocation ids the collector clause of `runtime_correct` preserves.
+   (see the findings above).
+ - The plugins, extraction and benchmarks have not been built on this
+   branch.
+-- `hoist_prog` is outside the theorem, so programs in the fragment keep
+-  the allocas where the emitter puts them. Its proof needs a variant of
+-  `sim_stmt` for an entry block whose root arrays and frames are allocated
+-  at the start of the activation: the `Eletapp` and chunk-head `Econstr`
+-  cases currently use that their slots are fresh at the safepoint
+-  (`la_pre_run`: the slots were not allocated in the state where the
+-  expression starts), and `keeps_stack` would have to allow the activation's
+-  own pre-allocated slots to change. Moving an alloca across a call is not a
+-  local rewrite in Vellvm's concrete memory model: the address it returns
+-  depends on the memory the call leaves.
++
++## Hoisted allocas
++
++The definitions of the module are `conv_def (hoist_def (flat_def (mk_fun …)))`
++(`LLVM_sim.fun_def`, `LLVM_toplevel_link.cdefs`). The entry block of a
++function runs its static allocas first; the rest of the block is the
++emitter's code without them. The safepoints of the straight-line code at
++the head of the body (an `Eletapp` with live variables, a chunk-head
++`Econstr`) then use root arrays and frames that were allocated at the start
++of the activation instead of fresh ones.
++
++- `LLVM_sim.sim_entry` is `sim_stmt` for the entry block of a body without
++  its allocas (`hd_rest`), in a state where the registers of the allocas
++  (`hd_allocas`) hold reserved blocks (`rsv_inv`: allocated, outside the
++  heap, the caller's root slots and the frames of the shadow stack, pairwise
++  disjoint, in allocation order); its result (`sim_result_x`) exempts the
++  reserved bytes from the frame condition (`keeps_stack_x`).
++- `LLVM_sim_cases_call.entry_sim`: running the allocas (`run_allocas`)
++  establishes `rsv_inv` with fresh blocks, and `sim_entry` then gives
++  `sim_result` for the hoisted entry block (`keeps_stack_rsv`); `callee_run`
++  and `LLVM_toplevel_link.main_activation` use it for every activation.
++- The safepoints with reserved slots: `la_pre_run_rsv` (spill and link,
++  with `INV_link_rsv` in place of `INV_link`), `la_frame_spec_rsv`
++  (`Eletapp`), `gc_path_rsv` and `sim_entry_constr_head` (chunk head); the
++  other constructs at the head of a body (`sim_entry_proj`,
++  `sim_entry_prim_val`, `sim_entry_constr_nil`, `sim_entry_letapp` without
++  live variables) pass the reservation on, and `Ecase`, `Eapp`, `Ehalt`,
++  whose entry block has no alloca, follow from `sim_stmt`
++  (`sim_entry_lift`).
+ 
+ ## Building
+ 
+diff --git a/tests/llvm-corpus/README.md b/tests/llvm-corpus/README.md
+index 6b5dea4..8a746aa 100644
+--- a/tests/llvm-corpus/README.md
++++ b/tests/llvm-corpus/README.md
+@@ -24,11 +24,9 @@ unboxed word with a logical shift.
+ `c04`, `c07`, `c14` and `c15` are generated by `gen_corpus.py`.
+ 
+ `check_entry_allocas.py FILE.ll...` checks that in every function the allocas
+-of the entry block precede its other instructions. The pipeline establishes
+-this for programs outside the fragment of the correctness theorem
+-(`CodegenLLVM/Hoist.v`; programs in the fragment are emitted as the theorem
+-states). `tests/llvm/run.sh` runs it on the programs in `ALLOCA_CHECK`
+-(default `c17`; failure: `ALLOCA-ORDER`).
++of the entry block precede its other instructions, which the pipeline
++establishes for every program (`CodegenLLVM/Hoist.v`). `tests/llvm/run.sh`
++runs it on every program (failure: `ALLOCA-ORDER`; `ALLOCA_CHECK=0` skips it).
+ 
+ | file | targets | EXPECTED |
+ |---|---|---|
+@@ -50,6 +48,7 @@ states). `tests/llvm/run.sh` runs it on the programs in `ALLOCA_CHECK`
+ | `c15_chunk_over_nursery.v` | one 66000-word chunk, more than the 65536-word nursery. **Rejected at compile time**: `gc_stack.c` calls exit(1) (`room`) | `6` |
+ | `c16_sharing.v` | a DAG for a 2^60-leaf tree, live across ~50 GCs (sharing has to be preserved) | `(C0 (C0 (C0 4 4) 2) 0)` |
+ | `c17_entry_allocas.v` | a PrimInt63 call (Eprim, outside the theorem) before a safepoint in an entry block: the allocas must still come first (`check_entry_allocas.py`); Eletapp safepoints after a primitive call | `1` |
++| `c18_entry_allocas_fragment.v` | a non-tail call before a safepoint in an entry block, in the fragment of the theorem: the allocas of the second safepoint follow the first call in the emitter's output and come first after hoisting | `1` |
+ 
+ c12's full EXPECTED: `(C0 0 (C0 9223372036853541241 (C0 9223372036854775806
+ (C0 5931159524472463201 (C0 13871 (C0 48 (C0 0 (C0 1234567 (C0 1 (C0 1234655
+diff --git a/tests/llvm-corpus/c17_entry_allocas.v b/tests/llvm-corpus/c17_entry_allocas.v
+index b469c6f..756f58b 100644
+--- a/tests/llvm-corpus/c17_entry_allocas.v
++++ b/tests/llvm-corpus/c17_entry_allocas.v
+@@ -2,10 +2,11 @@
+    PrimInt63 addition, a call of the C runtime ([Eprim], which is how
+    remapped constants are compiled), then a non-tail call of [step] with [k]
+    and [c] live: a shadow-stack frame whose two allocas the emitter places
+-   after the first call.  The program is outside the fragment of the
+-   correctness theorem (it has a primitive), so the pipeline moves the
+-   allocas of each entry block to its top (CodegenLLVM/Hoist.v), and
+-   check_entry_allocas.py checks the emitted module.  [step] allocates a
++   after the first call.  The pipeline moves the allocas of each entry
++   block to its top (CodegenLLVM/Hoist.v), and check_entry_allocas.py
++   checks the emitted module.  The program is outside the fragment of the
++   correctness theorem (it has a primitive); c18 is the same situation in
++   the fragment.  [step] allocates a
+    list of [k mod 64] cells, so the program collects.
+    Targets: entry-block alloca placement; Eletapp safepoints after a
+    primitive call.
+diff --git a/tests/llvm-corpus/c18_entry_allocas_fragment.v b/tests/llvm-corpus/c18_entry_allocas_fragment.v
+new file mode 100644
+index 0000000..6bfc0a2
+--- /dev/null
++++ b/tests/llvm-corpus/c18_entry_allocas_fragment.v
+@@ -0,0 +1,22 @@
++(* Allocas of an entry block after a call, in the fragment of the
++   correctness theorem: the body of [loop] makes two non-tail calls of
++   [dbl], each a safepoint with [k] and [n] live; the emitter places the
++   allocas of the second safepoint after the first call.  Each iteration
++   allocates 6000 cells, so the program collects.  The pipeline moves the
++   allocas of each entry block to its top (CodegenLLVM/Hoist.v; the
++   correctness theorem is stated for the hoisted module), and
++   check_entry_allocas.py checks the emitted module.
++   Targets: entry-block alloca placement in the fragment; Eletapp
++   safepoints after a non-tail call.
++   Expected (Rocq): true
++   EXPECTED: 1 *)
++
++Fixpoint dbl (n : nat) : nat := match n with 0 => 0 | S m => S (S (dbl m)) end.
++
++Fixpoint loop (k n : nat) : nat :=
++  let a := dbl n in let b := dbl a in
++  match k with 0 => Nat.add a b | S k' => loop k' n end.
++
++Definition prog : bool := Nat.eqb (loop 100 1000) 6000.
++
++Example prog_expected : prog = true := ltac:(vm_compute; reflexivity).
+diff --git a/tests/llvm/run.sh b/tests/llvm/run.sh
+index c9e3059..fd11164 100755
+--- a/tests/llvm/run.sh
++++ b/tests/llvm/run.sh
+@@ -37,8 +37,8 @@
+ # For each test foo.v (which defines [prog] and says
+ # [CertiRocq Compile LLVM prog.]):
+ #   1. rocq c foo.v with the locally built plugin     -> _build/foo.ll
+-#      for the programs in ALLOCA_CHECK, ../llvm-corpus/check_entry_allocas.py
+-#      checks that the allocas of every entry block come first (ALLOCA-ORDER)
++#      ../llvm-corpus/check_entry_allocas.py checks that the allocas of every
++#      entry block come first (ALLOCA-ORDER; ALLOCA_CHECK=0 skips the check)
+ #   2. Rocq computes the expected S-expression:
+ #        Redirect "..." Eval vm_compute in (to_sexp prog)   -> _build/foo.expected
+ #   3. clang prelude.ll foo.ll llvm_main.c gc_stack.c prim_int63.c -> _build/foo[.MODE]
+@@ -57,7 +57,7 @@
+ # Environment: SWITCH (opam switch, default the current one), CLANG (default clang),
+ # TIMEOUT (seconds per run, default 300), CERTIROCQ_STACK_MB (see llvm_main.c),
+ # LOG_NURSERY (checked-small, default 12), XFAIL (expected failures),
+-# ALLOCA_CHECK (programs whose entry-block allocas are checked, default c17).
++# ALLOCA_CHECK (0: do not check the placement of entry-block allocas).
+ 
+ set -u
+ HERE="$(cd "$(dirname "$0")" && pwd)"
+@@ -68,7 +68,7 @@ TIMEOUT="${TIMEOUT:-300}"
+ LOG_NURSERY="${LOG_NURSERY:-13}"
+ XFAIL="${XFAIL-c07 c13 c15}"
+ NOGC="${NOGC-c00 c06 c12}"
+-ALLOCA_CHECK="${ALLOCA_CHECK-c17}"
++ALLOCA_CHECK="${ALLOCA_CHECK-1}"
+ B="$HERE/_build"
+ CORPUS="$ROOT/tests/llvm-corpus"
+ mkdir -p "$B" "$B/corpus"
+@@ -222,13 +222,10 @@ for t in "$@"; do
+     echo " ROCQ-FAIL (see _build/$n.rocq.log)"; FAILS=$((FAILS+1)); continue
+   fi
+   mv -f "$HERE/CertiRocq.$lib.$n.prog.ll" "$B/$n.ll"
+-  # programs outside the theorem's fragment: the allocas of every entry block
+-  # come first (CodegenLLVM/Hoist.v)
+-  for x in $ALLOCA_CHECK; do case $n in "$x"|"$x"_*)
+-    if ! python3 "$CORPUS/check_entry_allocas.py" "$B/$n.ll" > "$B/$n.allocas.log" 2>&1; then
+-      printf ' ALLOCA-ORDER(_build/%s.allocas.log)' "$n"; FAILS=$((FAILS+1))
+-    fi ;; esac
+-  done
++  # the allocas of every entry block come first (CodegenLLVM/Hoist.v)
++  if [ "$ALLOCA_CHECK" != 0 ] && ! python3 "$CORPUS/check_entry_allocas.py" "$B/$n.ll" > "$B/$n.allocas.log" 2>&1; then
++    printf ' ALLOCA-ORDER(_build/%s.allocas.log)' "$n"; FAILS=$((FAILS+1))
++  fi
+   { cat "$HERE/prelude.ll"; prim_decls "$B/$n.ll"; cat "$B/$n.ll"; } > "$B/$n.full.ll"
+   # 2. expected value, computed by Rocq (corpus: else the EXPECTED: line)
+   cat > "$B/expect_$n.v" <<EOR
+diff --git a/theories/CodegenLLVM/Hoist.v b/theories/CodegenLLVM/Hoist.v
+index 1eb185c..27086f2 100644
+--- a/theories/CodegenLLVM/Hoist.v
++++ b/theories/CodegenLLVM/Hoist.v
+@@ -22,13 +22,10 @@
+     either way, before the instructions that use them.
+ 
+     The pipeline ([toplevel.LambdaANF_to_LLVM_Wrapper]) applies the pass to
+-    programs outside the checked fragment of the correctness theorem
+-    ([LLVM_fragment.llvm_fragmentb]), for example programs with primitive
+-    calls ([Eprim]), the form remapped constants take.  A program in the
+-    fragment is emitted as [flatten_prog (compile_prog ...)], the program of
+-    [LLVM_sim_exp.LambdaANF_to_LLVM_correct]; that proof does not cover the
+-    pass (see LLVM_PROOF.md).  This file proves the syntactic facts of the
+-    pass. *)
++    every program, and the correctness theorem
++    ([LLVM_sim_exp.LambdaANF_to_LLVM_correct]) is stated for the hoisted
++    module ([LambdaANF_to_LLVM_statement.emitted]).  This file proves the
++    syntactic facts of the pass. *)
+ 
+ From Vellvm Require Import Syntax.LLVMAst.
+ From Stdlib Require Import List Bool Permutation.
 diff --git a/theories/CodegenLLVM/Hoist_emit.v b/theories/CodegenLLVM/Hoist_emit.v
 new file mode 100644
 index 0000000..e8a01e3
