@@ -1,0 +1,23 @@
+[WARNING] Running as root is not recommended
+Warning: /var/tmp/pb/tests/llvm/_build/corpus was previously bound to
+CertiRocq.LLVMTests._build.corpus; it is remapped to CertiRocq.LLVMCorpus
+[overriding-logical-loadpath,filesystem,default]
+c00_sanity             checked: ok (gc_calls=0) asan: ok (gc_calls=0) O2: ok (gc_calls=0)
+c01_gc_tree            checked: ok (gc_calls=48) asan: ok (gc_calls=48) O2: ok (gc_calls=48)
+c02_gc_long_list       checked: ok (gc_calls=45) asan: ok (gc_calls=45) O2: ok (gc_calls=45)
+c03_deep_nontail       checked: ok (gc_calls=10) asan: ok (gc_calls=10) O2: ok (gc_calls=10)
+c04_big_ctor           checked: ok (gc_calls=10) asan: ok (gc_calls=10) O2: ok (gc_calls=10)
+c05_many_live          checked: ok (gc_calls=468) asan: ok (gc_calls=468) O2: ok (gc_calls=468)
+c06_mixed_ctors        checked: ok (gc_calls=0) asan: ok (gc_calls=0) O2: ok (gc_calls=0)
+c07_ord_ge_251         rejected at compile time (XFAIL)
+c08_nested_match       checked: ok (gc_calls=4) asan: ok (gc_calls=4) O2: ok (gc_calls=4)
+c09_mutual             checked: ok (gc_calls=16) asan: ok (gc_calls=16) O2: ok (gc_calls=16)
+c10_closures           checked: ok (gc_calls=7) asan: ok (gc_calls=7) O2: ok (gc_calls=7)
+c11_letapp_chains      checked: ok (gc_calls=11) asan: ok (gc_calls=11) O2: ok (gc_calls=11)
+c12_primint63          checked: ok (gc_calls=0) asan: ok (gc_calls=0) O2: ok (gc_calls=0)
+c13_primint63_alloc    rejected at compile time (XFAIL)
+c14_chunk_large        checked: ok (gc_calls=3) asan: ok (gc_calls=3) O2: ok (gc_calls=3)
+c15_chunk_over_nursery rejected at compile time (XFAIL)
+c16_sharing            checked: ok (gc_calls=68) asan: ok (gc_calls=68) O2: ok (gc_calls=68)
+c17_entry_allocas      checked: ok (gc_calls=164) asan: ok (gc_calls=164) O2: ok (gc_calls=164)
+ALL PASSED

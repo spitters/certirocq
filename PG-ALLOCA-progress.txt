@@ -60,5 +60,7 @@ Redesign (00:50-01:10): iflazy's first call is bn_nat_decEq without tinfo = Epri
   call); fixed plugin 0; plain/O2/checked/asan ok (gc_calls=164).
   Known open case: programs in the fragment with an Eletapp without live variables before a safepoint
   (no change there; the proof would need pre-allocated-slot variants of the Eletapp/Econstr cases).
-Current step: task 4 run 2 (Peregrine rebuilt against 0f849f0 from 01:08), full suite rerun.
-Next action: compare modules with pg-bin + hoist_allocas.py, timed sweep, report.
+Task 4 run 2 (01:14-01:24): final branch; 47 of 48 modules identical to pg-bin + hoist_allocas.py, unit k (in the fragment) identical to pg-bin; iflazy l 6585 -> 113 ms, 7631 -> 10 MB. Suite with the final plugin: all pass.
+Branch rewritten to two commits d5b8ecf, 2694504 (tree identical to 0f849f0), pushed with lease.
+Current step: final report (done 01:35).
+Next action: none (relaunch: prove hoist_prog for programs in the fragment, see REPORT section 6).
