@@ -126,6 +126,7 @@ CodegenLLVM/LLVM_emit_syntax.v
 CodegenLLVM/LLVM_emit_facts.v
 CodegenLLVM/LLVM_instr_lemmas.v
 CodegenLLVM/Flatten_sem.v
+CodegenLLVM/Hoist_flat.v
 CodegenLLVM/LLVM_sim.v
 CodegenLLVM/LLVM_toplevel_link.v
 CodegenLLVM/LLVM_sim_cases_read.v
