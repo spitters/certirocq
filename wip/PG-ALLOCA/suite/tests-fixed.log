@@ -1,0 +1,14 @@
+[WARNING] Running as root is not recommended
+Warning: /var/tmp/pb/tests/llvm/_build/corpus was previously bound to
+CertiRocq.LLVMTests._build.corpus; it is remapped to CertiRocq.LLVMCorpus
+[overriding-logical-loadpath,filesystem,default]
+gc_length              plain: ok (gc_calls=167) final-gc: ok (gc_calls=168) asan: BUILD-FAIL(_build/gc_length.asan.clang.log) O2: ok (gc_calls=167)
+gc_map                 plain: ok (gc_calls=52) final-gc: ok (gc_calls=53) asan: BUILD-FAIL(_build/gc_map.asan.clang.log) O2: ok (gc_calls=52)
+letapp_live            plain: ok (gc_calls=20) final-gc: ok (gc_calls=21) asan: BUILD-FAIL(_build/letapp_live.asan.clang.log) O2: ok (gc_calls=20)
+list10                 plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) asan: BUILD-FAIL(_build/list10.asan.clang.log) O2: ok (gc_calls=0)
+match_arms             plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) asan: BUILD-FAIL(_build/match_arms.asan.clang.log) O2: ok (gc_calls=0)
+mutual                 plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) asan: BUILD-FAIL(_build/mutual.asan.clang.log) O2: ok (gc_calls=0)
+nullary                plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) asan: BUILD-FAIL(_build/nullary.asan.clang.log) O2: ok (gc_calls=0)
+peano                  plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) asan: BUILD-FAIL(_build/peano.asan.clang.log) O2: ok (gc_calls=0)
+sum_list               plain: ok (gc_calls=0) final-gc: ok (gc_calls=1) asan: BUILD-FAIL(_build/sum_list.asan.clang.log) O2: ok (gc_calls=0)
+9 FAILURE(S)

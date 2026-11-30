@@ -1,0 +1,14 @@
+[WARNING] Running as root is not recommended
+Warning: /var/tmp/pb/tests/llvm/_build/corpus was previously bound to
+CertiRocq.LLVMTests._build.corpus; it is remapped to CertiRocq.LLVMCorpus
+[overriding-logical-loadpath,filesystem,default]
+gc_length              asan: ok (gc_calls=167)
+gc_map                 asan: ok (gc_calls=52)
+letapp_live            asan: ok (gc_calls=20)
+list10                 asan: ok (gc_calls=0)
+match_arms             asan: ok (gc_calls=0)
+mutual                 asan: ok (gc_calls=0)
+nullary                asan: ok (gc_calls=0)
+peano                  asan: ok (gc_calls=0)
+sum_list               asan: ok (gc_calls=0)
+ALL PASSED

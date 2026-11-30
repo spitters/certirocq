@@ -46,5 +46,7 @@ Task 3 (00:12): commit 0dbd7b9: tests/llvm-corpus/c17_entry_allocas.v, check_ent
   Suite with the fixed plugin: tests plain/final-gc/O2 all ok; asan BUILD-FAIL (libclang_rt.asan missing;
   installed libclang-rt-18-dev, rerun pending). Corpus checked/asan/O2 running.
 
-Current step: task 3 (suite), then task 4 (measurement) and a second look at the proof.
-Next action: rerun asan modes; decide on the Lean/Peregrine setup for iflazy.
+Task 3 suite (00:35): with the fixed plugin all tests and corpus programs pass (tests plain/final-gc/O2/asan; corpus checked/asan/O2; c07 c13 c15 XFAIL); logs wip/PG-ALLOCA/suite/.
+Task 4 setup: pg-bin e526773 at /var/tmp/peregrine (baseline); fixed CertiRocq installed in the switch (CodegenLLVM, Compiler/pipeline.vo, extraction.vo; originals in /var/tmp/*.installed); peregrine-tool e526773 rebuilding in /var/tmp/pt from 00:15; Lean v4.36.0 + package builds of release ccf58a0fab36 unpacked in /var/tmp/l2l (lean-to-lambdabox work/mainline 2d1722cf worktree); read access added for pure-veir, PolyFun-work, metalean, veir-catcrypt-work (Lake dependencies); VeIR patched.
+Current step: task 4.
+Next action: lake build B2Suite and the eraser, emit iflazy l, build both Peregrines, measure.
