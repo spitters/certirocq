@@ -6,13 +6,13 @@ Base: peregrine-project/certirocq peregrine = eee949ef628d99d6debb5f49976c8e267d
 Control file cloud-tasks/PG-ALLOCA.ctl on lean-to-lambdabox work/dh-tasks: absent at 23:46 (continue).
 
 Setup log:
- 23:45-23:55 opam switch of release pg-opam-6329e1050a5a (catcrypt-cloud-cache; asset fetched by REST API),
+ 23:45-23:50 opam switch of release pg-opam-6329e1050a5a (catcrypt-cloud-cache; asset fetched by REST API),
              unpacked at /var/tmp/pg-opam (Rocq 9.1.1; Vellvm b63a28a; CertiRocq eee949e installed, the same
              commit as the base), opam 2.3.0 binary.
 
-Setup done 23:55 (10 min). Budget: 5 h of work from 23:55, i.e. until about 04:55 UTC.
+Setup done 23:50. Budget: 5 h of work from 23:50, i.e. until about 04:50 UTC.
 
-Task 1 (done 00:25): wip/PG-ALLOCA/task1/alloca3.v compiled with the installed plugin (base eee949e):
+Task 1 (done 23:53): wip/PG-ALLOCA/task1/alloca3.v compiled with the installed plugin (base eee949e):
   function A196 (= loop) has its entry block A8 with allocas (lines 158-159 of alloca3.prog.ll), the call
   of dbl (line 174), then the allocas of the second safepoint (lines 179-180), after the call.
   Emission: theories/CodegenLLVM/LambdaANF_to_LLVM.v, translate_cfg, case Eletapp, lines 533-534
@@ -25,7 +25,7 @@ Task 1 (done 00:25): wip/PG-ALLOCA/task1/alloca3.v compiled with the installed p
   Note: allocas in non-entry blocks (case arms, chunk heads after a call) are also dynamic for LLVM;
   the task's expected form (entry block only) does not move them.
 
-Task 2 decision (00:30): the fix is a pass hoist_prog after flatten_prog (theories/CodegenLLVM/Hoist.v,
+Task 2 decision (23:54): the fix is a pass hoist_prog after flatten_prog (theories/CodegenLLVM/Hoist.v,
   toplevel.v). The correctness theorem is stated for flatten_prog (compile_prog ..); a proof for the hoisted
   program needs a variant of sim_stmt with pre-allocated slots (la_pre_run's freshness of the slots relative to
   the expression's start state, keeps_stack exemption of the activation's own slots), through the
@@ -34,5 +34,17 @@ Task 2 decision (00:30): the fix is a pass hoist_prog after flatten_prog (theori
   address it returns (concrete memory, the call's mallocs/frames), so it is not a local equivalence.
   The pass is therefore outside the theorem; LLVM_PROOF.md says so. Status will be partial.
 
-Current step: task 2 (commit the pass), then task 3 (corpus test; needs the plugin rebuilt).
-Next action: commit on work/pg-alloca; build the plugin from the branch.
+Task 2 (23:56): commit 7a98218 on work/pg-alloca (Hoist.v, toplevel.v, _CoqProject, LLVM_PROOF.md).
+  Build: the CodegenLLVM chain (26 files) against the switch's installed CertiRocq builds in 3 min (-j2),
+  /var/tmp/bld, 23:56-23:59, rc 0. Plugin: /var/tmp/pb (detached worktree), installed .vo reused,
+  Hoist/toplevel/pipeline/extraction rebuilt (25 s), plugin 4 s; needed Hoist in
+  plugins/manifests/plugin-manifest (commit 20c0ee2). The installed plugin (lib/rocq-certirocq,
+  user-contrib/CertiRocq/Plugin) shadows the local one; moved to *.off for the tests.
+Task 3 (00:12): commit 0dbd7b9: tests/llvm-corpus/c17_entry_allocas.v, check_entry_allocas.py, run.sh hook.
+  Before the fix (installed plugin, base eee949e): c17 has 6 entry-block allocas after a non-alloca
+  instruction (A194, A196 = loop, certirocq_main). After: 0; c17 plain/O2/checked ok (gc_calls=5).
+  Suite with the fixed plugin: tests plain/final-gc/O2 all ok; asan BUILD-FAIL (libclang_rt.asan missing;
+  installed libclang-rt-18-dev, rerun pending). Corpus checked/asan/O2 running.
+
+Current step: task 3 (suite), then task 4 (measurement) and a second look at the proof.
+Next action: rerun asan modes; decide on the Lean/Peregrine setup for iflazy.
