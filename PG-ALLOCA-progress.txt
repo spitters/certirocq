@@ -64,3 +64,17 @@ Task 4 run 2 (01:14-01:24): final branch; 47 of 48 modules identical to pg-bin +
 Branch rewritten to two commits d5b8ecf, 2694504 (tree identical to 0f849f0), pushed with lease.
 Current step: final report (done 01:35).
 Next action: none (relaunch: prove hoist_prog for programs in the fragment, see REPORT section 6).
+
+PG-ALLOCA progress (run 2, relaunch)
+
+Start 2026-11-30 03:23 UTC. Control file: "note: relaunch ... prove that hoist_prog preserves the semantics
+of the emitted module ... the hoisting applies to every program, including those in the fragment, with the
+back end's top-level theorem extended over hoist_prog; Print Assumptions unchanged. Keep work/pg-alloca
+clean (squash to fix + proof + test)."
+Base: peregrine-project/certirocq peregrine still eee949ef628d99d6debb5f49976c8e267d193c10.
+The session's /home/user/certirocq checkout has origin = peregrine-project/certirocq; spitters/certirocq
+is added as remote `spitters` and all pushes go there (never to origin).
+Setup 03:23-03:30: switch pg-opam-6329e1050a5a at /var/tmp/pg-opam (python zstandard; no zstd binary);
+installed CodegenLLVM moved to CodegenLLVM.installed; chain build in /var/tmp/bld (make -j2), baseline
+build of work/pg-alloca 2694504 started 03:30.
+Current step: setup / design of the hoisting proof.
